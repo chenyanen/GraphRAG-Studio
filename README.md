@@ -90,6 +90,15 @@ cp .env.example .env  # edit with your API keys
 docker compose --profile full up -d
 ```
 
+## Operation
+1）上传文件，选择解析方式；
+<img width="3024" height="1812" alt="image" src="https://github.com/user-attachments/assets/28380bf7-1166-4390-8fe4-23229c0b6f3a" />
+2）自动构造图谱（异步）
+<img width="3024" height="1814" alt="image" src="https://github.com/user-attachments/assets/d6f482c6-2afb-4f41-8ac5-21ad8e6ad96f" />
+3）问询
+<img width="3024" height="1812" alt="image" src="https://github.com/user-attachments/assets/f64b0833-d6b8-407f-bd95-708df34e0e86" />
+
+
 ## Configuration
 
 | Variable                    | Description                   | Default                          |
