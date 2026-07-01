@@ -1,0 +1,45 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y \
+    build-essential \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install uv
+RUN pip install uv
+
+# Copy dependency files
+COPY pyproject.toml uv.lock ./
+
+# Install dependencies
+RUN uv sync --frozen --no-dev
+
+# Pre-seed tiktoken encoding (avoids network at runtime)
+COPY data/tiktoken/ /app/.tiktoken_cache/
+ENV TIKTOKEN_CACHE_DIR=/app/.tiktoken_cache
+
+# Copy application code
+COPY . .
+
+# Create data directories
+RUN mkdir -p data/uploads data/images data/pages
+
+# Startup script: fix broken venv symlink offline, then run
+RUN echo '#!/bin/sh\n\
+set -e\n\
+if [ ! -f .venv/bin/python3 ] || [ ! -L .venv/bin/python3 ]; then\n\
+  echo "Recreating venv (offline)..."\n\
+  PYTHON=$(which python3)\n\
+  rm -rf .venv\n\
+  uv venv --python "$PYTHON"\n\
+  uv sync --frozen --no-dev --offline\n\
+fi\n\
+exec .venv/bin/python3 -m uvicorn app.main:app --host 0.0.0.0 --port 8000' > /app/start.sh \
+&& chmod +x /app/start.sh
+
+EXPOSE 8000
+
+CMD ["/app/start.sh"]

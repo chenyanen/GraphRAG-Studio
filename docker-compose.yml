@@ -1,0 +1,85 @@
+services:
+  # PostgreSQL
+  postgres:
+    image: postgres:16-alpine
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_DB: rag
+      POSTGRES_USER: rag
+      POSTGRES_PASSWORD: rag123
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+
+  # Qdrant Vector Database
+  qdrant:
+    image: qdrant/qdrant:v1.12.0
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    environment:
+      QDRANT__SERVICE__GRPC_PORT: 6334
+
+  # MinerU - Precision PDF parsing (CPU version)
+  mineru:
+    image: mineru:cpu
+    container_name: mineru
+    command: mineru-api --host 0.0.0.0 --port 8888
+    ports:
+      - "8888:8888"
+    volumes:
+      - mineru_data:/data
+    profiles:
+      - mineru
+
+  # Backend API
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+      - ./app:/app/app
+    environment:
+      PG_HOST: postgres
+      PG_PORT: 5432
+      QDRANT_HOST: qdrant
+      OLLAMA_BASE_URL: http://host.docker.internal:11434
+      MINERU_API_URL: http://mineru:8888
+      MINERU_ENABLED: "true"
+      LLM_MODEL: ${LLM_MODEL:-ollama}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-chat}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com/v1}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-ollama}
+      OPENAI_EMBEDDING_API_KEY: ${OPENAI_EMBEDDING_API_KEY:-}
+      OPENAI_EMBEDDING_BASE_URL: ${OPENAI_EMBEDDING_BASE_URL:-https://api.siliconflow.cn/v1}
+      OPENAI_EMBEDDING_MODEL: ${OPENAI_EMBEDDING_MODEL:-BAAI/bge-m3}
+    depends_on:
+      - postgres
+      - qdrant
+    profiles:
+      - full
+
+  # Frontend
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      VITE_API_BASE_URL: http://backend:8000
+    depends_on:
+      - backend
+    profiles:
+      - full
+
+volumes:
+  qdrant_data:
+  pg_data:
+  mineru_data:

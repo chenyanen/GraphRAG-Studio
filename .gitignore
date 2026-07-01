@@ -1,0 +1,48 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+venv/
+env/
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# IDE
+.idea/
+.vscode/
+*.sw[op]
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+*.cover
+
+# Node (frontend)
+node_modules/
+frontend/dist/
+/package-lock.json
+*.tsbuildinfo
+
+# Runtime data
+data/
+
+# Claude
+.claude/
+
+# Generated diagrams
+/architecture.html
+/rag-system-architecture.html
