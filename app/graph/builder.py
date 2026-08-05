@@ -6,8 +6,9 @@ cross-chunk relation inference, community detection, and summarization.
 import asyncio
 import json
 import logging
+import time
 from app.models.graph import ExtractedEntities
-from app.graph.kuzu_store import kuzu_store
+from app.graph.kuzu_store import kuzu_store, _entity_key, _esc
 from app.graph.extractor import entity_extractor
 from app.graph.fusion import fusion
 from app.llm.client import llm_client
@@ -47,6 +48,7 @@ class GraphBuilder:
         chunk_dicts: list[dict],
         chunk_ids: list[str],
         doc_title: str = "",
+        kb_id: str = "",
     ) -> dict:
         """Build the full knowledge graph for a document.
 
@@ -55,15 +57,19 @@ class GraphBuilder:
             chunk_dicts: List of chunk dicts with 'text' key.
             chunk_ids: List of chunk UUIDs.
             doc_title: Human-readable document title for the DocumentNode.
+            kb_id: Knowledge base ID for graph isolation.
         """
         doc_id = str(doc_id)
         chunk_ids = [str(cid) for cid in chunk_ids]
         texts = [cd["text"] for cd in chunk_dicts]
+        timings = {}
 
-        logger.info(f"GraphBuilder: extracting entities from {len(texts)} chunks for doc {doc_id}")
+        logger.info(f"GraphBuilder: extracting entities from {len(texts)} chunks for doc {doc_id} (kb: {kb_id})")
 
         # Step 1: Extract entities from each chunk
+        t0 = time.time()
         all_extracted = await entity_extractor.extract_batch(texts)
+        timings["entity_extraction"] = round(time.time() - t0, 3)
 
         # Step 2: Aggregate and deduplicate
         merged = self._merge_extractions(all_extracted)
@@ -72,16 +78,20 @@ class GraphBuilder:
             f"{len(merged.relations)} relations from doc {doc_id}"
         )
 
-        # Step 2a: Match against existing entities via embeddings
+        # Step 2a: Match against existing entities via embeddings (scoped to KB)
         entity_dicts = [{"name": e.name, "type": e.type, "description": e.description}
                         for e in merged.entities]
-        fusion_map = await fusion.match_new_entities(entity_dicts)
+        t0 = time.time()
+        fusion_map = await fusion.match_new_entities(entity_dicts, kb_id=kb_id)
+        timings["entity_fusion"] = round(time.time() - t0, 3)
         if fusion_map:
             merged = self._apply_fusion(merged, fusion_map)
             logger.info(f"GraphBuilder: fused {len(fusion_map)} entities with existing ones")
 
         # Step 2b: Infer cross-chunk relations (document-level consolidation)
+        t0 = time.time()
         cross_chunk_relations = await self._infer_cross_chunk_relations(merged)
+        timings["cross_chunk_relations"] = round(time.time() - t0, 3)
         if cross_chunk_relations:
             logger.info(f"GraphBuilder: inferred {len(cross_chunk_relations)} cross-chunk relations")
             merged.relations.extend(cross_chunk_relations)
@@ -90,16 +100,17 @@ class GraphBuilder:
         # 3a: Upsert entities
         entity_dicts = [{"name": e.name, "type": e.type, "description": e.description}
                         for e in merged.entities]
-        await kuzu_store.upsert_entities_batch(entity_dicts)
+        t0 = time.time()
+        await kuzu_store.upsert_entities_batch(entity_dicts, kb_id=kb_id)
 
         # 3b: Create DocumentNode and link entities to document (batch)
-        await kuzu_store.upsert_document_node(doc_id, doc_title or str(doc_id))
+        await kuzu_store.upsert_document_node(doc_id, doc_title or str(doc_id), kb_id=kb_id)
         doc_link_queries = []
         for entity in merged.entities:
             freq = entity.frequency if hasattr(entity, 'frequency') else 1
-            name_esc = entity.name.replace("\\", "\\\\").replace("'", "\\'")
+            ek = _entity_key(entity.name, kb_id)
             doc_link_queries.append(
-                f"MATCH (e:Entity {{name: '{name_esc}'}}), (d:DocumentNode {{id: '{doc_id}'}}) "
+                f"MATCH (e:Entity {{name_kb_id: '{_esc(ek)}'}}), (d:DocumentNode {{id: '{_esc(doc_id)}'}}) "
                 f"MERGE (e)-[b:BELONGS_TO_DOC]->(d) "
                 f"ON CREATE SET b.frequency = {freq} "
                 f"ON MATCH SET b.frequency = b.frequency + {freq}"
@@ -109,31 +120,33 @@ class GraphBuilder:
         # 3c: Upsert relations (batch)
         relation_dicts = [{"source": r.source, "target": r.target, "relation": r.relation,
                            "description": r.description} for r in merged.relations]
-        await kuzu_store.upsert_relations_batch(relation_dicts)
+        await kuzu_store.upsert_relations_batch(relation_dicts, kb_id=kb_id)
 
         # 3d: Create ChunkNodes and MENTIONS links (batch)
         chunk_queries = []
         mention_queries = []
         for chunk_id, chunk_dict, extracted in zip(chunk_ids, chunk_dicts, all_extracted):
-            tp = chunk_dict.get("text", "")[:200].replace("\\", "\\\\").replace("'", "\\'").replace('"', '\\"')
+            tp = chunk_dict.get("text", "")[:200]
             chunk_queries.append(
-                f"MERGE (c:ChunkNode {{id: '{chunk_id}'}}) "
-                f"ON CREATE SET c.doc_id = '{doc_id}', c.text_preview = '{tp}' "
-                f"ON MATCH SET c.text_preview = '{tp}'"
+                f"MERGE (c:ChunkNode {{id: '{_esc(chunk_id)}'}}) "
+                f"ON CREATE SET c.doc_id = '{_esc(doc_id)}', c.kb_id = '{_esc(kb_id)}', c.text_preview = '{_esc(tp)}' "
+                f"ON MATCH SET c.text_preview = '{_esc(tp)}'"
             )
             for entity in extracted.entities:
                 if entity.name.strip():
-                    en = entity.name.replace("\\", "\\\\").replace("'", "\\'")
+                    ek = _entity_key(entity.name, kb_id)
                     mention_queries.append(
-                        f"MATCH (c:ChunkNode {{id: '{chunk_id}'}}), (e:Entity {{name: '{en}'}}) "
+                        f"MATCH (c:ChunkNode {{id: '{_esc(chunk_id)}'}}), (e:Entity {{name_kb_id: '{_esc(ek)}'}}) "
                         f"MERGE (c)-[m:MENTIONS]->(e) "
                         f"ON CREATE SET m.count = 1, m.weight = 1.0 "
                         f"ON MATCH SET m.count = m.count + 1, m.weight = m.weight + 1.0"
                     )
         await kuzu_store._execute_batch(chunk_queries)
         await kuzu_store._execute_batch(mention_queries)
+        timings["kuzu_writes"] = round(time.time() - t0, 3)
 
         # 3e: Upsert entity embeddings to Qdrant for future matching
+        t0 = time.time()
         try:
             from app.storage.qdrant_store import qdrant_store
             e_texts = [f"{e_dict['name']} | {e_dict['type']} | {e_dict['description']}"
@@ -142,16 +155,18 @@ class GraphBuilder:
             qdrant_store.upsert_entities(entity_dicts, e_embeddings)
         except Exception as e:
             logger.warning(f"Failed to upsert entity embeddings: {e}")
+        timings["entity_embeddings"] = round(time.time() - t0, 3)
 
         logger.info(f"GraphBuilder: wrote graph for doc {doc_id} to Kuzu")
 
-        # Step 4: Community detection and summarization
+        # Step 4: Community detection and summarization (scoped to KB)
         comm_count = 0
+        t0 = time.time()
         try:
             from app.graph.community import community_detector
-            communities = community_detector.detect(await kuzu_store.export_graph())
+            communities = community_detector.detect(await kuzu_store.export_graph(kb_id=kb_id))
             if communities:
-                await kuzu_store.write_communities(communities)
+                await kuzu_store.write_communities(communities, kb_id=kb_id)
 
                 from app.graph.summarizer import community_summarizer
                 await community_summarizer.summarize_communities(communities, kuzu_store)
@@ -159,12 +174,20 @@ class GraphBuilder:
                 logger.info(f"GraphBuilder: detected and summarized {comm_count} communities")
         except Exception as e:
             logger.warning(f"GraphBuilder: community detection/summarization failed: {e}")
+        timings["community_detection_summarization"] = round(time.time() - t0, 3)
+
+        timings["total"] = round(sum(timings.values()), 3)
+        timings["entity_count"] = len(merged.entities)
+        timings["relation_count"] = len(merged.relations)
+        timings["community_count"] = comm_count
+        logger.info(f"GraphBuilder timings for doc {doc_id}: {timings}")
 
         return {
             "doc_id": doc_id,
             "entity_count": len(merged.entities),
             "relation_count": len(merged.relations),
             "community_count": comm_count,
+            "timings": timings,
         }
 
     def _merge_extractions(self, extracted_list: list[ExtractedEntities]) -> ExtractedEntities:
@@ -209,7 +232,6 @@ class GraphBuilder:
         """Rename entities that should be merged into existing canonical names."""
         from app.models.graph import GraphEntity, GraphRelation
 
-        # Build entity dict from merged
         entity_map = {}
         for e in merged.entities:
             canonical = fusion_map.get(e.name, e.name)
@@ -223,14 +245,13 @@ class GraphBuilder:
                     "frequency": getattr(e, 'frequency', 1),
                 }
 
-        # Rewrite relation source/target
         new_relations = []
         for r in merged.relations:
             new_source = fusion_map.get(r.source, r.source)
             new_target = fusion_map.get(r.target, r.target)
             r.source = new_source
             r.target = new_target
-            if r.source != r.target:  # skip self-loops after merging
+            if r.source != r.target:
                 new_relations.append(r)
 
         return ExtractedEntities(
@@ -239,22 +260,15 @@ class GraphBuilder:
         )
 
     async def _infer_cross_chunk_relations(self, merged: ExtractedEntities) -> list:
-        """LLM-based inference of relations missed by per-chunk extraction.
-
-        Each chunk is extracted independently, so relations between entities
-        that appear in different chunks are never captured. This pass sends
-        the full entity list to LLM to infer those missing links.
-        """
+        """LLM-based inference of relations missed by per-chunk extraction."""
         from app.models.graph import GraphRelation
 
         if len(merged.entities) < 2:
             return []
 
-        # Build entity list with descriptions
         entity_lines = [f"- {e.name} ({e.type}): {e.description}" for e in merged.entities]
         existing_lines = [f"- {r.source} → {r.target}: {r.relation}" for r in merged.relations]
 
-        # Only send top entities if too many (avoid huge prompts)
         max_entities = 30
         if len(entity_lines) > max_entities:
             entity_lines = entity_lines[:max_entities]

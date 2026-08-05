@@ -46,6 +46,7 @@ export interface DocumentListParams {
   file_type?: string
   sort_by?: string
   order?: string
+  kb_id?: string
 }
 
 export interface Session {
@@ -106,5 +107,29 @@ export interface Chunk {
   page_range: number[]
   block_types: string[]
   metadata: Record<string, any>
+  created_at: string
+}
+
+export interface KnowledgeBase {
+  id: string
+  tenant_id: string
+  owner_id: string
+  owner_name: string
+  name: string
+  description: string
+  visibility: 'shared' | 'private'
+  member_count: number
+  doc_count: number
+  created_at: string
+  updated_at: string
+  user_role: string | null
+}
+
+export interface KbMember {
+  user_id: string
+  username: string
+  role: 'editor' | 'viewer'
+  granted_by: string
+  granted_by_name: string
   created_at: string
 }

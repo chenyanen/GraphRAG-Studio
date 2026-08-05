@@ -7,18 +7,18 @@ FREE_CHAT_SYSTEM = "你是一个友好的 AI 助手。请简洁自然地回答�
 
 
 class FreeChatGenerator:
-    async def generate(self, query: str) -> str:
-        messages = [
-            {"role": "system", "content": FREE_CHAT_SYSTEM},
-            {"role": "user", "content": query},
-        ]
+    async def generate(self, query: str, history_messages: list[dict] | None = None) -> str:
+        messages = [{"role": "system", "content": FREE_CHAT_SYSTEM}]
+        if history_messages:
+            messages.extend(history_messages)
+        messages.append({"role": "user", "content": query})
         return await llm_client.generate(messages)
 
-    async def stream_generate(self, query: str) -> AsyncIterator[str]:
-        messages = [
-            {"role": "system", "content": FREE_CHAT_SYSTEM},
-            {"role": "user", "content": query},
-        ]
+    async def stream_generate(self, query: str, history_messages: list[dict] | None = None) -> AsyncIterator[str]:
+        messages = [{"role": "system", "content": FREE_CHAT_SYSTEM}]
+        if history_messages:
+            messages.extend(history_messages)
+        messages.append({"role": "user", "content": query})
         async for chunk in llm_client.stream_generate(messages):
             yield chunk
 

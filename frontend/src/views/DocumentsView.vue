@@ -2,6 +2,7 @@
 import { ref, onMounted, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { documentsApi } from '../services/api'
+import KBSelector from '../components/KBSelector.vue'
 import type { Document, UploadOptions, DocumentListParams } from '../types'
 
 const router = useRouter()
@@ -18,6 +19,7 @@ const sortBy = ref('created_at')
 const sortOrder = ref('desc')
 const page = ref(0)
 const pageSize = 20
+const selectedKbIds = ref<string[]>([])
 
 // Upload queue
 interface QueueItem {
@@ -59,6 +61,7 @@ async function loadDocuments() {
     if (searchQuery.value) params.q = searchQuery.value
     if (statusFilter.value) params.status = statusFilter.value
     if (fileTypeFilter.value) params.file_type = fileTypeFilter.value
+    if (selectedKbIds.value.length === 1) params.kb_id = selectedKbIds.value[0]
 
     const result = await documentsApi.list(params)
     documents.value = result.documents
@@ -101,10 +104,13 @@ async function processQueue() {
   item.status = 'uploading'
   uploading.value = true
   try {
-    const options: UploadOptions = {
+    const options: UploadOptions & { kb_id?: string } = {
       parse_method: parseMethod.value,
       chunk_strategy: chunkStrategy.value,
       enrich_metadata: enrichMetadata.value,
+    }
+    if (selectedKbIds.value.length === 1) {
+      options.kb_id = selectedKbIds.value[0]
     }
     await documentsApi.upload(item.file, options)
     item.status = 'done'
@@ -249,6 +255,7 @@ onMounted(loadDocuments)
     <!-- Toolbar -->
     <div class="toolbar">
       <div class="toolbar-left">
+        <KBSelector v-model="selectedKbIds" :multiple="false" placeholder="所有知识库" @update:model-value="handleSearch" />
         <div class="search-box">
           <input
             v-model="searchQuery"

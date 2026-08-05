@@ -8,7 +8,7 @@ class ContextAssembler:
     async def assemble(
         self,
         results: list[RecallResult],
-        max_tokens: int = 4000,
+        max_tokens: int = 12000,
     ) -> AssembledContext:
         contexts = []
         used_tokens = 0

@@ -152,11 +152,72 @@ class DeepSeekClient(BaseLLMClient):
                     break
                 try:
                     data = json.loads(line)
-                    delta = data.get("choices", [{}])[0].get("delta", {})
+                    choices = data.get("choices", [])
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta", {})
                     content = delta.get("content", "")
                     if content:
                         yield content
-                except json.JSONDecodeError:
+                except (json.JSONDecodeError, IndexError, KeyError):
+                    continue
+
+
+class XiaomiClient(BaseLLMClient):
+    """LLM client using Xiaomi MiMo API (OpenAI-compatible endpoint)."""
+
+    def __init__(self, model: str = "mimo-v2.5", base_url: str = "https://token-plan-cn.xiaomimimo.com/v1",
+                 api_key: str = ""):
+        self.model = model
+        self.base_url = base_url.rstrip("/")
+        self._client = httpx.AsyncClient(
+            timeout=120.0,
+            headers={"Authorization": f"Bearer {api_key}"},
+        )
+
+    def _build_payload(self, messages: list[dict], max_tokens: int, stream: bool = False) -> dict:
+        return {
+            "model": self.model,
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "temperature": settings.llm_temperature,
+            "thinking": {"type": "disabled"},
+            **({"stream": True} if stream else {}),
+        }
+
+    async def generate(self, messages: list[dict], max_tokens: int = 4096) -> str:
+        response = await self._client.post(
+            f"{self.base_url}/chat/completions",
+            json=self._build_payload(messages, max_tokens),
+        )
+        response.raise_for_status()
+        data = response.json()
+        return data["choices"][0]["message"]["content"]
+
+    async def stream_generate(self, messages: list[dict], max_tokens: int = 4096) -> AsyncIterator[str]:
+        async with self._client.stream(
+            "POST",
+            f"{self.base_url}/chat/completions",
+            json=self._build_payload(messages, max_tokens, stream=True),
+        ) as response:
+            response.raise_for_status()
+            async for line in response.aiter_lines():
+                if not line.strip() or line.startswith(": "):
+                    continue
+                if line.startswith("data: "):
+                    line = line[6:]
+                if line == "[DONE]":
+                    break
+                try:
+                    data = json.loads(line)
+                    choices = data.get("choices", [])
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta", {})
+                    content = delta.get("content", "")
+                    if content:
+                        yield content
+                except (json.JSONDecodeError, IndexError, KeyError):
                     continue
 
 
@@ -178,7 +239,15 @@ class LLMClientFactory:
                 base_url=settings.deepseek_base_url,
                 api_key=settings.deepseek_api_key,
             )
-        raise ValueError(f"Unknown LLM provider: {provider}. Use 'ollama', 'deepseek', or 'mock'.")
+        if provider == "xiaomi":
+            if not settings.xiaomi_api_key:
+                raise ValueError("XIAOMI_API_KEY is required when llm_model=xiaomi")
+            return XiaomiClient(
+                model=settings.xiaomi_model,
+                base_url=settings.xiaomi_base_url,
+                api_key=settings.xiaomi_api_key,
+            )
+        raise ValueError(f"Unknown LLM provider: {provider}. Use 'ollama', 'deepseek', 'xiaomi', or 'mock'.")
 
 
 llm_client = LLMClientFactory.create(settings.llm_model)

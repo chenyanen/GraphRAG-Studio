@@ -1,7 +1,9 @@
 services:
-  # PostgreSQL
+  # PostgreSQL with pg_jieba
   postgres:
-    image: postgres:16-alpine
+    build:
+      context: .
+      dockerfile: Dockerfile.postgres
     ports:
       - "5433:5432"
     environment:
@@ -10,6 +12,16 @@ services:
       POSTGRES_PASSWORD: rag123
     volumes:
       - pg_data:/var/lib/postgresql/data
+    command: postgres -c shared_preload_libraries=pg_jieba
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
 
   # Qdrant Vector Database
   qdrant:
@@ -59,9 +71,34 @@ services:
       OPENAI_EMBEDDING_API_KEY: ${OPENAI_EMBEDDING_API_KEY:-}
       OPENAI_EMBEDDING_BASE_URL: ${OPENAI_EMBEDDING_BASE_URL:-https://api.siliconflow.cn/v1}
       OPENAI_EMBEDDING_MODEL: ${OPENAI_EMBEDDING_MODEL:-BAAI/bge-m3}
+      RERANKER_API_KEY: ${RERANKER_API_KEY:-}
+      RERANKER_MODEL: ${RERANKER_MODEL:-BAAI/bge-reranker-v2-m3}
+      RERANKER_BASE_URL: ${RERANKER_BASE_URL:-https://api.siliconflow.cn/v1}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
     depends_on:
       - postgres
       - qdrant
+      - redis
+    profiles:
+      - full
+
+  # MCP Server (SSE mode for agent integration)
+  mcp-server:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    ports:
+      - "9000:9000"
+    volumes:
+      - ./data:/app/data
+    environment:
+      MCP_TRANSPORT: sse
+      MCP_PORT: 9000
+      RAG_API_BASE: http://backend:8000
+      START_CMD: "mcp_server.py"
+    depends_on:
+      - backend
     profiles:
       - full
 
@@ -83,3 +120,4 @@ volumes:
   qdrant_data:
   pg_data:
   mineru_data:
+  redis_data:

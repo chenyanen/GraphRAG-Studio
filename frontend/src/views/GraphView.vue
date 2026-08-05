@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import * as d3 from 'd3'
 import { graphApi } from '../services/graphApi'
-import type { GraphNode, GraphLink, GraphEntity, GraphRelation } from '../types/graph'
+import KBSelector from '../components/KBSelector.vue'
+import type { GraphNode, GraphLink, GraphEntity, GraphRelation, Community, CommunityDetail } from '../types/graph'
 
+const selectedKbIds = ref<string[]>([])
+const selectedKbId = ref('')
 const searchQuery = ref('')
 const loading = ref(false)
 const fusing = ref(false)
@@ -17,8 +20,9 @@ interface EntityDetail {
 const selectedNode = ref<EntityDetail | null>(null)
 
 async function fetchEntityDetail(entityName: string) {
+  if (!selectedKbId.value) return
   try {
-    const result = await graphApi.getEntity(entityName)
+    const result = await graphApi.getEntity(selectedKbId.value, entityName)
     selectedNode.value = {
       name: result.entity.name,
       type: result.entity.type,
@@ -40,6 +44,11 @@ async function fetchEntityDetail(entityName: string) {
 }
 const stats = ref({ entity_count: 0, relation_count: 0, community_count: 0 })
 const tooltip = ref({ visible: false, x: 0, y: 0, content: '' })
+
+// Community browsing
+const communities = ref<Community[]>([])
+const selectedCommunity = ref<CommunityDetail | null>(null)
+const loadingCommunity = ref(false)
 
 // Incremental graph data
 const currentEntities = ref<GraphEntity[]>([])
@@ -417,11 +426,12 @@ function mergeGraphData(newEntities: GraphEntity[], newRelations: GraphRelation[
 }
 
 async function expandNode(entityName: string) {
+  if (!selectedKbId.value) return
   loading.value = true
   error.value = ''
 
   try {
-    const result = await graphApi.getNeighbors(entityName, 1)
+    const result = await graphApi.getNeighbors(selectedKbId.value, entityName, 1)
     const neighbors: GraphEntity[] = result.neighbors.map((n: any) => ({
       name: n.name,
       type: n.type,
@@ -442,19 +452,23 @@ async function expandNode(entityName: string) {
 }
 
 async function loadOverview() {
+  if (!selectedKbId.value) return
   try {
-    const overview = await graphApi.getOverview()
+    const overview = await graphApi.getOverview(selectedKbId.value)
     stats.value = overview
+    if (overview.entity_count > 0) {
+      await loadInitialGraph()
+    }
   } catch {
     // Stats unavailable
   }
 }
 
 async function loadInitialGraph() {
-  if (stats.value.entity_count === 0) return
+  if (!selectedKbId.value || stats.value.entity_count === 0) return
   loading.value = true
   try {
-    const result = await graphApi.explore(80)
+    const result = await graphApi.explore(selectedKbId.value, 80)
     if (result.entities.length > 0) {
       currentEntities.value = result.entities
       currentRelations.value = result.relations
@@ -469,13 +483,13 @@ async function loadInitialGraph() {
 }
 
 async function doSearch() {
-  if (!searchQuery.value.trim()) return
+  if (!searchQuery.value.trim() || !selectedKbId.value) return
   loading.value = true
   error.value = ''
   selectedNode.value = null
 
   try {
-    const result = await graphApi.search(searchQuery.value.trim(), 100)
+    const result = await graphApi.search(selectedKbId.value, searchQuery.value.trim(), 100)
     if (result.entities.length === 0) {
       error.value = '未找到匹配的实体'
     } else {
@@ -499,10 +513,11 @@ function resetToOverview() {
 }
 
 async function doFuseEntities() {
+  if (!selectedKbId.value) return
   fusing.value = true
   fusionResult.value = ''
   try {
-    const result = await graphApi.fuseEntities()
+    const result = await graphApi.fuseEntities(selectedKbId.value)
     fusionResult.value = `融合完成: 检查了 ${result.pairs_checked} 对实体, 合并了 ${result.merged} 个`
     // Refresh graph
     if (result.merged > 0) {
@@ -515,14 +530,79 @@ async function doFuseEntities() {
   }
 }
 
+async function loadCommunities() {
+  if (!selectedKbId.value) return
+  try {
+    communities.value = await graphApi.getAllCommunities(selectedKbId.value)
+  } catch {
+    communities.value = []
+  }
+}
+
+async function showCommunityDetail(commId: number) {
+  if (!selectedKbId.value) return
+  loadingCommunity.value = true
+  selectedNode.value = null
+  try {
+    selectedCommunity.value = await graphApi.getCommunity(selectedKbId.value, commId)
+  } catch {
+    selectedCommunity.value = null
+  } finally {
+    loadingCommunity.value = false
+  }
+}
+
+function closeCommunityDetail() {
+  selectedCommunity.value = null
+}
+
+async function showCommunityInGraph() {
+  if (!selectedCommunity.value) return
+  const commId = selectedCommunity.value.id
+  loadingCommunity.value = true
+
+  try {
+    const result = await graphApi.getCommunitySubgraph(selectedKbId.value, commId, 100)
+    if (result.entities.length > 0) {
+      currentEntities.value = result.entities
+      currentRelations.value = result.relations
+      await nextTick()
+      renderGraph(result.entities, result.relations)
+    }
+  } catch (e) {
+    error.value = `加载社区子图失败: ${e}`
+  } finally {
+    loadingCommunity.value = false
+  }
+}
+
 function onKeyDown(e: KeyboardEvent) {
   if (e.key === 'Enter') doSearch()
 }
 
+// Watch KB selection changes
+watch(selectedKbIds, (ids) => {
+  selectedKbId.value = ids.length > 0 ? ids[0] : ''
+  if (selectedKbId.value) {
+    currentEntities.value = []
+    currentRelations.value = []
+    communities.value = []
+    selectedCommunity.value = null
+    if (svg) svg.selectAll('*').remove()
+    loadOverview()
+    loadCommunities()
+  } else {
+    stats.value = { entity_count: 0, relation_count: 0, community_count: 0 }
+    currentEntities.value = []
+    currentRelations.value = []
+    communities.value = []
+    selectedCommunity.value = null
+    if (svg) svg.selectAll('*').remove()
+  }
+})
+
 onMounted(async () => {
   initSvg()
-  await loadOverview()
-  await loadInitialGraph()
 })
 
 onUnmounted(() => {
@@ -535,16 +615,18 @@ onUnmounted(() => {
     <div class="graph-main">
       <!-- Search bar -->
       <div class="graph-toolbar">
+        <KBSelector v-model="selectedKbIds" :multiple="false" placeholder="选择知识库" />
         <div class="search-box">
           <input
             v-model="searchQuery"
             placeholder="搜索实体名称..."
             @keydown="onKeyDown"
+            :disabled="!selectedKbId"
           />
-          <button :disabled="loading" @click="doSearch">
+          <button :disabled="loading || !selectedKbId" @click="doSearch">
             {{ loading ? '搜索中...' : '搜索' }}
           </button>
-          <button class="btn-reset" @click="resetToOverview">重置</button>
+          <button class="btn-reset" :disabled="!selectedKbId" @click="resetToOverview">重置</button>
         </div>
         <div class="stats-bar">
           <span class="stat">实体: {{ stats.entity_count }}</span>
@@ -556,8 +638,11 @@ onUnmounted(() => {
       <!-- Graph canvas -->
       <div ref="svgContainer" class="graph-canvas">
         <div v-if="error" class="graph-error">{{ error }}</div>
-        <div v-if="!error && searchQuery === '' && stats.entity_count === 0" class="graph-hint">
-          暂无知识图谱数据。上传文档后将自动构建实体知识图谱。
+        <div v-if="!selectedKbId" class="graph-hint">
+          请先在左上角选择一个知识库，然后将显示该知识库的实体知识图谱。
+        </div>
+        <div v-else-if="!error && searchQuery === '' && stats.entity_count === 0" class="graph-hint">
+          该知识库暂无图谱数据。上传文档后将自动构建实体知识图谱。
         </div>
         <div class="graph-hint-dblclick">
           双击节点展开邻居 &middot; 悬停高亮关联 &middot; 拖拽移动节点
@@ -634,6 +719,45 @@ onUnmounted(() => {
           {{ fusing ? '融合中...' : '执行实体融合' }}
         </button>
         <p v-if="fusionResult" class="fusion-result">{{ fusionResult }}</p>
+      </div>
+
+      <!-- Communities -->
+      <div v-if="communities.length > 0" class="legend">
+        <h4>知识社区 ({{ communities.length }})</h4>
+        <div v-if="selectedCommunity" class="community-detail">
+          <div class="community-detail-header">
+            <span class="community-title">{{ selectedCommunity.title }}</span>
+            <button class="btn-close" @click="closeCommunityDetail">&times;</button>
+          </div>
+          <p class="community-summary">{{ selectedCommunity.summary }}</p>
+          <div class="community-entities">
+            <div class="community-entities-label">实体 ({{ selectedCommunity.entities?.length || 0 }})</div>
+            <div class="community-entity-list">
+              <span
+                v-for="entity in (selectedCommunity.entities || []).slice(0, 20)"
+                :key="entity.name"
+                class="community-entity-tag"
+                @click="fetchEntityDetail(entity.name)"
+              >{{ entity.name }}</span>
+            </div>
+          </div>
+          <button
+            class="btn-show-graph"
+            :disabled="loadingCommunity"
+            @click="showCommunityInGraph"
+          >在图谱中显示</button>
+        </div>
+        <div v-else class="community-list">
+          <div
+            v-for="comm in communities.slice(0, 20)"
+            :key="comm.id"
+            class="community-item"
+            @click="showCommunityDetail(comm.id)"
+          >
+            <span class="community-item-title">{{ comm.title || '社区 ' + comm.id }}</span>
+            <span class="community-item-count">{{ comm.entity_count }} 实体</span>
+          </div>
+        </div>
       </div>
 
       <div v-if="docColorMap.size > 0" class="legend">
@@ -1029,5 +1153,136 @@ onUnmounted(() => {
   color: #475569;
   margin-top: 6px;
   line-height: 1.4;
+}
+
+/* Community panel */
+.community-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.community-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 0.1s;
+}
+
+.community-item:hover {
+  background: #f0f9ff;
+}
+
+.community-item-title {
+  font-size: 11px;
+  color: #1e3a5f;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.community-item-count {
+  font-size: 10px;
+  color: #94a3b8;
+  flex-shrink: 0;
+  margin-left: 6px;
+}
+
+.community-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.community-detail-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+}
+
+.community-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #1e3a5f;
+  flex: 1;
+}
+
+.btn-close {
+  background: none;
+  border: none;
+  font-size: 16px;
+  color: #94a3b8;
+  cursor: pointer;
+  padding: 0 2px;
+  line-height: 1;
+}
+
+.btn-close:hover {
+  color: #475569;
+}
+
+.community-summary {
+  font-size: 11px;
+  color: #475569;
+  line-height: 1.5;
+  margin: 0;
+}
+
+.community-entities-label {
+  font-size: 10px;
+  color: #94a3b8;
+  margin-bottom: 4px;
+}
+
+.community-entity-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+.community-entity-tag {
+  font-size: 10px;
+  color: #3b82f6;
+  background: #eff6ff;
+  padding: 2px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background 0.1s;
+}
+
+.community-entity-tag:hover {
+  background: #dbeafe;
+}
+
+.btn-show-graph {
+  width: 100%;
+  padding: 6px;
+  background: #f0f9ff;
+  color: #0284c7;
+  border: 1px solid #bae6fd;
+  border-radius: 5px;
+  font-size: 11px;
+  font-family: 'JetBrains Mono', monospace;
+  cursor: pointer;
+  transition: background 0.1s;
+}
+
+.btn-show-graph:hover {
+  background: #e0f2fe;
+}
+
+.btn-show-graph:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 </style>

@@ -4,14 +4,18 @@ const router = createRouter({
   history: createWebHistory(),
   routes: [
     {
+      path: '/login',
+      name: 'login',
+      component: () => import('../views/LoginView.vue'),
+    },
+    {
       path: '/',
       name: 'chat',
       component: () => import('../views/ChatView.vue'),
     },
     {
       path: '/documents',
-      name: 'documents',
-      component: () => import('../views/DocumentsView.vue'),
+      redirect: '/knowledge-bases',
     },
     {
       path: '/documents/:id',
@@ -23,7 +27,20 @@ const router = createRouter({
       name: 'graph',
       component: () => import('../views/GraphView.vue'),
     },
+    {
+      path: '/knowledge-bases',
+      name: 'knowledge-bases',
+      component: () => import('../views/KBView.vue'),
+    },
   ],
+})
+
+// Route guard: redirect to login if no token
+router.beforeEach((to) => {
+  const token = localStorage.getItem('token')
+  if (to.name !== 'login' && !token) {
+    return { name: 'login' }
+  }
 })
 
 export default router

@@ -1,10 +1,32 @@
 import axios from 'axios'
-import type { ChatResponse, UploadOptions, Session } from '../types'
+import type { ChatResponse, UploadOptions, Session, KnowledgeBase, KbMember } from '../types'
 
-const api = axios.create({
+export const api = axios.create({
   baseURL: '',
   timeout: 120000,
 })
+
+// Inject JWT token into every request
+api.interceptors.request.use((config) => {
+  const token = localStorage.getItem('token')
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`
+  }
+  return config
+})
+
+// Redirect to login on 401
+api.interceptors.response.use(
+  (res) => res,
+  (err) => {
+    if (err.response?.status === 401) {
+      localStorage.removeItem('token')
+      localStorage.removeItem('user')
+      window.location.href = '/login'
+    }
+    return Promise.reject(err)
+  }
+)
 
 // Documents API
 export const documentsApi = {
@@ -23,7 +45,7 @@ export const documentsApi = {
     return data
   },
 
-  async upload(file: File, options?: UploadOptions): Promise<{ doc_id: string; chunk_count: number }> {
+  async upload(file: File, options?: UploadOptions & { kb_id?: string }): Promise<{ doc_id: string; chunk_count: number }> {
     const formData = new FormData()
     formData.append('file', file)
 
@@ -36,6 +58,9 @@ export const documentsApi = {
     }
     if (options?.enrich_metadata !== undefined) {
       params.enrich_metadata = String(options.enrich_metadata)
+    }
+    if (options?.kb_id) {
+      params.kb_id = options.kb_id
     }
 
     const { data } = await api.post('/api/documents/upload', formData, {
@@ -87,9 +112,10 @@ export const documentsApi = {
 
 // Chat API
 export const chatApi = {
-  async send(query: string, topK = 5, sessionId?: string): Promise<ChatResponse> {
+  async send(query: string, topK = 5, sessionId?: string, kbIds?: string[]): Promise<ChatResponse> {
     const body: Record<string, any> = { query, top_k: topK }
     if (sessionId) body.session_id = sessionId
+    if (kbIds && kbIds.length > 0) body.kb_ids = kbIds
     const { data } = await api.post('/api/chat', body)
     return data
   },
@@ -101,15 +127,21 @@ export const chatApi = {
     onSources: (sources: any[]) => void,
     onDone: (info: { strategy: string; hallucination_score?: number; session_id?: string }) => void,
     onError: (error: Error) => void,
-    sessionId?: string
+    sessionId?: string,
+    kbIds?: string[]
   ): Promise<void> {
     try {
       const body: Record<string, any> = { query, top_k: topK }
       if (sessionId) body.session_id = sessionId
+      if (kbIds && kbIds.length > 0) body.kb_ids = kbIds
+
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      const token = localStorage.getItem('token')
+      if (token) headers['Authorization'] = `Bearer ${token}`
 
       const response = await fetch('/api/chat/stream', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(body),
       })
 
@@ -173,8 +205,10 @@ export const sessionsApi = {
     return data
   },
 
-  async create(title?: string): Promise<Session> {
-    const { data } = await api.post('/api/sessions/', { title: title || '新对话' })
+  async create(title?: string, kbId?: string): Promise<Session> {
+    const body: Record<string, any> = { title: title || '新对话' }
+    if (kbId) body.kb_id = kbId
+    const { data } = await api.post('/api/sessions/', body)
     return data
   },
 
@@ -184,6 +218,65 @@ export const sessionsApi = {
 
   async delete(sessionId: string): Promise<void> {
     await api.delete(`/api/sessions/${sessionId}`)
+  },
+}
+
+// Auth API
+export const authApi = {
+  async login(tenantName: string, username: string, password: string) {
+    const { data } = await api.post('/api/auth/login', { tenant_name: tenantName, username, password })
+    return data as { token: string; user: { id: string; username: string; role: string; tenant_id: string; tenant_name: string } }
+  },
+  async me() {
+    const { data } = await api.get('/api/auth/me')
+    return data
+  },
+}
+
+// Knowledge Bases API
+export const knowledgeBasesApi = {
+  async list(): Promise<KnowledgeBase[]> {
+    const { data } = await api.get('/api/knowledge-bases/')
+    return data
+  },
+
+  async get(kbId: string): Promise<KnowledgeBase> {
+    const { data } = await api.get(`/api/knowledge-bases/${kbId}`)
+    return data
+  },
+
+  async create(name: string, description: string = '', visibility: string = 'private'): Promise<KnowledgeBase> {
+    const { data } = await api.post('/api/knowledge-bases/', { name, description, visibility })
+    return data
+  },
+
+  async update(kbId: string, update: { name?: string; description?: string; visibility?: string }): Promise<void> {
+    await api.patch(`/api/knowledge-bases/${kbId}`, update)
+  },
+
+  async delete(kbId: string): Promise<void> {
+    await api.delete(`/api/knowledge-bases/${kbId}`)
+  },
+
+  async transfer(kbId: string, newOwnerId: string): Promise<void> {
+    await api.post(`/api/knowledge-bases/${kbId}/transfer`, { new_owner_id: newOwnerId })
+  },
+
+  async listMembers(kbId: string): Promise<KbMember[]> {
+    const { data } = await api.get(`/api/knowledge-bases/${kbId}/members`)
+    return data
+  },
+
+  async addMember(kbId: string, userId: string, role: string): Promise<void> {
+    await api.post(`/api/knowledge-bases/${kbId}/members`, { user_id: userId, role })
+  },
+
+  async updateMember(kbId: string, userId: string, role: string): Promise<void> {
+    await api.patch(`/api/knowledge-bases/${kbId}/members/${userId}`, { role })
+  },
+
+  async removeMember(kbId: string, userId: string): Promise<void> {
+    await api.delete(`/api/knowledge-bases/${kbId}/members/${userId}`)
   },
 }
 

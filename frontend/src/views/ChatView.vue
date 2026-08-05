@@ -3,6 +3,7 @@ import { ref, nextTick } from 'vue'
 import { marked } from 'marked'
 import { chatApi, sessionsApi } from '../services/api'
 import SessionList from '../components/SessionList.vue'
+import KBSelector from '../components/KBSelector.vue'
 import type { ChatMessage, SourceRef, Message } from '../types'
 
 const sessionListRef = ref<InstanceType<typeof SessionList> | null>(null)
@@ -11,6 +12,7 @@ const messages = ref<ChatMessage[]>([])
 const inputQuery = ref('')
 const isLoading = ref(false)
 const topK = ref(5)
+const selectedKbIds = ref<string[]>([])
 const messagesContainer = ref<HTMLElement | null>(null)
 
 // Scroll to bottom
@@ -38,7 +40,7 @@ async function loadSessionMessages(sessionId: string) {
     messages.value = (session.messages || []).map((msg: Message) => ({
       role: msg.role,
       content: msg.content,
-      sources: msg.sources,
+      sources: typeof msg.sources === 'string' ? JSON.parse(msg.sources) : msg.sources,
     }))
     await scrollToBottom()
   } catch (error) {
@@ -104,7 +106,8 @@ async function sendMessage() {
         assistantMsg.content += `\n\n**错误:** ${error.message}`
         isLoading.value = false
       },
-      currentSessionId.value || undefined
+      currentSessionId.value || undefined,
+      selectedKbIds.value.length > 0 ? selectedKbIds.value : undefined
     )
   } catch (error) {
     assistantMsg.content += `\n\n**错误:** ${(error as Error).message}`
@@ -139,6 +142,7 @@ function handleKeydown(event: KeyboardEvent) {
       <div class="chat-header">
         <h2>{{ currentSessionId ? '对话' : '新对话' }}</h2>
         <div class="header-controls">
+          <KBSelector v-model="selectedKbIds" :multiple="true" placeholder="所有知识库" />
           <div class="topk-control">
             <label>Top K:</label>
             <select v-model="topK">

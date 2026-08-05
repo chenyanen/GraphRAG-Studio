@@ -6,6 +6,8 @@ then retrieves using Dense + BM25 for each variant.
 import asyncio
 import json
 import logging
+import time
+from uuid import UUID
 from app.models.response import RecallResult
 from app.storage.qdrant_store import qdrant_store
 from app.llm.embedder import embedder
@@ -28,112 +30,19 @@ MULTI_QUERY_PROMPT = """请根据以下问题，生成3个不同角度或措辞�
 }}"""
 
 
-class BM25Scorer:
-    """Simple BM25 scorer for keyword matching."""
-
-    def __init__(self, k1: float = 1.5, b: float = 0.75):
-        self.k1 = k1
-        self.b = b
-
-    def score(self, query: str, documents: list[dict], top_k: int = 10) -> list[RecallResult]:
-        """Score documents against query using BM25."""
-        if not documents:
-            return []
-
-        from collections import Counter
-        import math
-
-        query_terms = self._tokenize(query)
-        if not query_terms:
-            return []
-
-        doc_count = len(documents)
-        doc_lengths = []
-        term_freqs = []
-
-        for doc in documents:
-            tokens = self._tokenize(doc.get("text", ""))
-            doc_lengths.append(len(tokens))
-            term_freqs.append(Counter(tokens))
-
-        avg_doc_length = sum(doc_lengths) / doc_count if doc_count > 0 else 0
-
-        idf = {}
-        for term in query_terms:
-            doc_freq = sum(1 for tf in term_freqs if term in tf)
-            idf[term] = math.log((doc_count - doc_freq + 0.5) / (doc_freq + 0.5) + 1)
-
-        scores = []
-        for i, doc in enumerate(documents):
-            score = 0.0
-            tf = term_freqs[i]
-            dl = doc_lengths[i]
-            for term in query_terms:
-                if term not in tf:
-                    continue
-                term_score = (
-                    idf[term]
-                    * (tf[term] * (self.k1 + 1))
-                    / (tf[term] + self.k1 * (1 - self.b + self.b * dl / avg_doc_length))
-                )
-                score += term_score
-            scores.append((score, i))
-
-        scores.sort(reverse=True)
-
-        results = []
-        for score, idx in scores[:top_k]:
-            if score <= 0:
-                continue
-            doc = documents[idx]
-            results.append(RecallResult(
-                chunk_id=str(doc.get("chunk_id", doc.get("id", ""))),
-                text=doc.get("text", ""),
-                score=min(score / 10.0, 1.0),
-                doc_id=str(doc.get("doc_id", "")),
-                page_range=doc.get("page_range", []),
-                heading_hierarchy=doc.get("heading_hierarchy", []),
-                source="bm25",
-            ))
-        return results
-
-    def _tokenize(self, text: str) -> list[str]:
-        """Simple tokenizer for Chinese and English text."""
-        text = text.lower()
-        tokens = []
-        for char in text:
-            if '一' <= char <= '鿿':
-                tokens.append(char)
-            elif char.isalnum():
-                tokens.append(char)
-
-        words = []
-        current = ""
-        for t in tokens:
-            if t.isascii() and t.isalnum():
-                current += t
-            else:
-                if current:
-                    words.append(current)
-                    current = ""
-                words.append(t)
-        if current:
-            words.append(current)
-        return [w for w in words if len(w) > 0]
-
-
 class MultiQueryRecaller:
     """Recall using multiple query variants with Dense + BM25."""
 
     def __init__(self):
-        self.bm25_scorer = BM25Scorer()
-        self._cached_chunks = None
+        pass
 
     async def recall(
         self,
         query: str,
         top_k: int = 10,
         doc_id: str | None = None,
+        tenant_id: str | None = None,
+        kb_ids: list[str] | None = None,
     ) -> tuple[list[RecallResult], list[RecallResult]]:
         """Generate variants, then retrieve Dense + BM25 for each.
 
@@ -141,21 +50,22 @@ class MultiQueryRecaller:
             (dense_results, bm25_results) - each contains results from all queries
         """
         # Generate variant questions
+        t0 = time.time()
         variants = await self._generate_variants(query)
         all_queries = [query] + variants
-        logger.info(f"Multi-Query: {len(all_queries)} queries (original + {len(variants)} variants)")
-
-        # Fetch chunks for BM25 (cached)
-        chunks = await self._fetch_chunks(doc_id)
+        self._last_query_expansion_time = round(time.time() - t0, 3)
+        logger.info(f"Multi-Query: {len(all_queries)} queries (original + {len(variants)} variants), expansion took {self._last_query_expansion_time}s")
 
         # Run Dense and BM25 for each query concurrently
-        dense_tasks = [self._dense_recall(q, top_k, doc_id) for q in all_queries]
-        bm25_tasks = [self._bm25_recall(q, chunks, top_k) for q in all_queries]
+        t0 = time.time()
+        dense_tasks = [self._dense_recall(q, top_k, doc_id, tenant_id, kb_ids) for q in all_queries]
+        bm25_tasks = [self._bm25_recall(q, top_k, doc_id, tenant_id, kb_ids) for q in all_queries]
 
         dense_results_list, bm25_results_list = await asyncio.gather(
             asyncio.gather(*dense_tasks),
             asyncio.gather(*bm25_tasks),
         )
+        self._last_search_time = round(time.time() - t0, 3)
 
         # Merge Dense results
         dense_merged = self._merge_results(dense_results_list, top_k)
@@ -184,7 +94,7 @@ class MultiQueryRecaller:
             return []
 
     async def _dense_recall(
-        self, query: str, top_k: int, doc_id: str | None
+        self, query: str, top_k: int, doc_id: str | None, tenant_id: str | None = None, kb_ids: list[str] | None = None,
     ) -> list[RecallResult]:
         """Dense vector recall for a single query."""
         try:
@@ -193,6 +103,8 @@ class MultiQueryRecaller:
                 query_vector=query_vector,
                 top_k=top_k,
                 doc_id=doc_id,
+                tenant_id=tenant_id,
+                kb_ids=kb_ids,
             )
             return [
                 RecallResult(
@@ -211,37 +123,35 @@ class MultiQueryRecaller:
             return []
 
     async def _bm25_recall(
-        self, query: str, chunks: list[dict], top_k: int
+        self, query: str, top_k: int, doc_id: str | None, tenant_id: str | None = None, kb_ids: list[str] | None = None,
     ) -> list[RecallResult]:
-        """BM25 recall for a single query."""
+        """BM25/FTS recall for a single query via PostgreSQL."""
         try:
-            return self.bm25_scorer.score(query, chunks, top_k)
+            doc_uuid = UUID(doc_id) if doc_id else None
+            tenant_uuid = UUID(tenant_id) if tenant_id else None
+            kb_uuids = [UUID(k) for k in kb_ids] if kb_ids else None
+            rows = await pg_store.fts_search(query, top_k=top_k, doc_id=doc_uuid, tenant_id=tenant_uuid, kb_ids=kb_uuids)
+
+            if not rows:
+                return []
+
+            max_score = rows[0]["score"] if rows[0]["score"] > 0 else 1.0
+
+            return [
+                RecallResult(
+                    chunk_id=str(r["chunk_id"]),
+                    text=r["text"],
+                    score=r["score"] / max_score,
+                    doc_id=str(r["doc_id"]),
+                    page_range=r.get("page_range") or [],
+                    heading_hierarchy=r.get("heading_hierarchy") or [],
+                    source="bm25",
+                )
+                for r in rows
+            ]
         except Exception as e:
-            logger.warning(f"BM25 recall failed: {e}")
+            logger.warning(f"FTS recall failed: {e}")
             return []
-
-    async def _fetch_chunks(self, doc_id: str | None = None) -> list[dict]:
-        """Fetch chunks from PostgreSQL (cached)."""
-        if self._cached_chunks is not None and doc_id is None:
-            return self._cached_chunks
-
-        if not pg_store.pool:
-            return []
-
-        async with pg_store.pool.acquire() as conn:
-            if doc_id:
-                rows = await conn.fetch(
-                    "SELECT id as chunk_id, doc_id, text, page_range, heading_hierarchy FROM chunks WHERE doc_id = $1",
-                    doc_id,
-                )
-            else:
-                rows = await conn.fetch(
-                    "SELECT id as chunk_id, doc_id, text, page_range, heading_hierarchy FROM chunks LIMIT 10000",
-                )
-            chunks = [dict(r) for r in rows]
-            if doc_id is None:
-                self._cached_chunks = chunks
-            return chunks
 
     def _merge_results(
         self, results_list: list[list[RecallResult]], top_k: int

@@ -4,7 +4,8 @@ from pydantic import BaseModel, Field
 class ChatRequest(BaseModel):
     query: str
     session_id: str | None = None
-    top_k: int = 3
+    top_k: int = 15
+    kb_ids: list[str] | None = None  # restrict retrieval to specific knowledge bases
 
 
 class QuerySignals(BaseModel):

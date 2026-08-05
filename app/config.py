@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     embedding_dim: int = 1024
     ollama_base_url: str = "http://localhost:11434"
     ollama_embedding_model: str = "bge-m3"
-    ollama_llm_model: str = "qwen3.5:9b"
+    ollama_llm_model: str = "qwen3.5:27b"
 
     # OpenAI-compatible embedding API (e.g. SiliconFlow, baidu, etc.)
     openai_embedding_api_key: str = ""
@@ -50,10 +50,16 @@ class Settings(BaseSettings):
 
     # Retrieval
     retrieval_top_k: int = 20
-    rerank_top_k: int = 8
+    rerank_top_k: int = 20
+
+    # Reranker
+    reranker_model: str = "BAAI/bge-reranker-v2-m3"
+    reranker_base_url: str = "https://api.siliconflow.cn/v1"
+    reranker_api_key: str = ""
+    reranker_local_url: str = "http://localhost:8001"
 
     # Generation
-    llm_model: str = "ollama"  # "ollama" | "deepseek" | "mock"
+    llm_model: str = "ollama"  # "ollama" | "deepseek" | "xiaomi" | "mock"
     llm_max_tokens: int = 4096
     llm_temperature: float = 0.1
 
@@ -61,6 +67,11 @@ class Settings(BaseSettings):
     deepseek_api_key: str = ""
     deepseek_model: str = "deepseek-chat"
     deepseek_base_url: str = "https://api.deepseek.com/v1"
+
+    # Xiaomi MiMo API (OpenAI-compatible endpoint)
+    xiaomi_api_key: str = ""
+    xiaomi_model: str = "mimo-v2.5-pro"
+    xiaomi_base_url: str = "https://token-plan-cn.xiaomimimo.com/v1"
 
     # MinerU
     mineru_api_url: str = "http://localhost:8888"
@@ -76,6 +87,14 @@ class Settings(BaseSettings):
     graph_community_max_levels: int = 3
     graph_local_top_k: int = 20
     graph_global_top_k: int = 20
+
+    # Redis
+    redis_host: str = "localhost"
+    redis_port: int = 6379
+    redis_db: int = 0
+
+    # Auth
+    jwt_secret: str = "change-me-in-production-very-secret-key"
 
     model_config = {"env_file": ".env"}
 

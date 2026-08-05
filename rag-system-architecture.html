@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>RAG 知识库系统架构图</title>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<style>
+  :root {
+    --bg: #0f172a; --card-bg: #1e293b; --border: #334155;
+    --text: #e2e8f0; --text-secondary: #94a3b8; --accent: #38bdf8;
+    --accent2: #a78bfa; --accent3: #34d399; --accent4: #fbbf24;
+    --accent5: #f472b6;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background: var(--bg); color: var(--text); line-height: 1.6;
+    padding: 24px;
+  }
+  .container { max-width: 1400px; margin: 0 auto; }
+  h1 { text-align: center; font-size: 28px; margin-bottom: 8px; color: var(--accent); }
+  .subtitle { text-align: center; color: var(--text-secondary); margin-bottom: 40px; font-size: 14px; }
+
+  .section {
+    background: var(--card-bg); border: 1px solid var(--border);
+    border-radius: 12px; padding: 28px; margin-bottom: 32px;
+  }
+  .section h2 {
+    font-size: 20px; margin-bottom: 20px; padding-bottom: 10px;
+    border-bottom: 2px solid var(--border);
+  }
+
+  .mermaid {
+    display: flex; justify-content: center;
+    background: #0b1120; border-radius: 8px; padding: 20px;
+    overflow-x: auto;
+  }
+
+  .stats-bar {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 16px; margin-bottom: 32px;
+  }
+  .stat-card {
+    background: var(--card-bg); border: 1px solid var(--border);
+    border-radius: 10px; padding: 20px; text-align: center;
+  }
+  .stat-card .num { font-size: 32px; font-weight: 700; color: var(--accent); }
+  .stat-card .label { font-size: 13px; color: var(--text-secondary); margin-top: 4px; }
+
+  .tag-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .tag {
+    font-size: 11px; padding: 2px 10px; border-radius: 20px;
+    border: 1px solid; white-space: nowrap;
+  }
+  .tag.blue  { color: #38bdf8; border-color: #38bdf8; }
+  .tag.purple { color: #a78bfa; border-color: #a78bfa; }
+  .tag.green { color: #34d399; border-color: #34d399; }
+  .tag.yellow { color: #fbbf24; border-color: #fbbf24; }
+  .tag.pink  { color: #f472b6; border-color: #f472b6; }
+  .tag.red   { color: #ef4444; border-color: #ef4444; }
+
+  .two-col {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 28px;
+    margin-bottom: 32px;
+  }
+  @media (max-width: 900px) { .two-col { grid-template-columns: 1fr; } }
+
+  .col-section {
+    background: var(--card-bg); border: 1px solid var(--border);
+    border-radius: 12px; padding: 24px;
+  }
+  .col-section h3 { font-size: 16px; margin-bottom: 16px; color: var(--accent2); }
+
+  .footer { text-align: center; color: var(--text-secondary); font-size: 12px; margin-top: 40px; padding-bottom: 20px; }
+</style>
+</head>
+<body>
+<div class="container">
+
+<h1>RAG 知识库系统 — 架构全景图</h1>
+<p class="subtitle">更新于 2026-06-30 &nbsp;|&nbsp; 包含 GraphRAG 图谱模块 &nbsp;|&nbsp; 4路召回 &middot; 3存储引擎 &middot; LLM全链路</p>
+
+<!-- Stats -->
+<div class="stats-bar">
+  <div class="stat-card"><div class="num">4</div><div class="label">召回路径<br/>Dense + BM25 + Graph×2</div></div>
+  <div class="stat-card"><div class="num">7</div><div class="label">文档处理阶段<br/>上传 解析 切分 增强 嵌入 索引 图谱</div></div>
+  <div class="stat-card"><div class="num">3</div><div class="label">存储引擎<br/>PostgreSQL + Qdrant + Kuzu</div></div>
+  <div class="stat-card"><div class="num">4</div><div class="label">前端页面<br/>对话 文档 详情 图谱</div></div>
+  <div class="stat-card"><div class="num">12+</div><div class="label">LLM 调用场景<br/>覆盖摄入到生成全链路</div></div>
+  <div class="stat-card"><div class="num">8</div><div class="label">实体类型<br/>人 组织 地点 事件 概念...</div></div>
+</div>
+
+<!-- ==================== 1. SYSTEM OVERVIEW ==================== -->
+<div class="section">
+  <h2>一、系统总览</h2>
+  <div class="mermaid">
+graph TB
+    subgraph FRONTEND["前端 (Vue 3 + Vite + D3.js)"]
+        direction LR
+        CHAT["对话页 ChatView"]
+        DOCS["文档管理 DocumentsView"]
+        DETAIL["文档详情 DocumentDetailView"]
+        GRAPH_VIEW["知识图谱 GraphView"]
+    end
+
+    subgraph API["FastAPI 后端"]
+        direction LR
+        R_CHAT["/api/chat"]
+        R_DOC["/api/documents"]
+        R_SESS["/api/sessions"]
+        R_GRAPH["/api/graph"]
+    end
+
+    subgraph RETRIEVAL["检索与生成管线"]
+        direction LR
+        INTENT["意图分类"]
+        RECALL["多路召回<br/>Dense+BM25+Graph"]
+        FUSION["RRF融合 k=60"]
+        RERANK["LLM级联重排序"]
+        GEN["Qwen3.5:9b 生成"]
+    end
+
+    subgraph INGESTION["文档摄入管线"]
+        direction LR
+        UP["上传"] --> EXT["解析(7格式)"]
+        EXT --> CHUNK["切分(2策略)"]
+        CHUNK --> ENRICH["LLM元数据增强"]
+        ENRICH --> EMBED["BGE-M3向量化"]
+        EMBED --> INDEX["PG+Qdrant入库"]
+        INDEX --> GRAPH_B["图谱构建(异步)"]
+    end
+
+    subgraph STORAGE["存储层"]
+        direction LR
+        PG[("PostgreSQL<br/>文档·Chunk·会话")]
+        QDRANT[("Qdrant<br/>rag_chunks<br/>rag_communities")]
+        KUZU[("Kuzu 图数据库<br/>实体·关系·社区")]
+    end
+
+    subgraph EXTERNAL["外部依赖"]
+        direction LR
+        OLLAMA["Ollama<br/>bge-m3 / qwen3.5:9b"]
+        MINERU["MinerU Docker<br/>高精度PDF解析"]
+    end
+
+    FRONTEND -->|"HTTP/SSE"| API
+    API --> RETRIEVAL
+    API --> INGESTION
+    RETRIEVAL --> STORAGE
+    INGESTION --> STORAGE
+    INGESTION --> EXTERNAL
+    RETRIEVAL --> EXTERNAL
+  </div>
+  <div class="tag-row">
+    <span class="tag blue">4条召回路径</span>
+    <span class="tag purple">RRF融合</span>
+    <span class="tag green">LLM级联重排序</span>
+    <span class="tag yellow">流式SSE</span>
+    <span class="tag pink">GraphRAG</span>
+  </div>
+</div>
+
+<!-- ==================== 2. INGESTION PIPELINE ==================== -->
+<div class="section">
+  <h2>二、文档摄入管线（7阶段）</h2>
+  <div class="mermaid">
+flowchart TD
+    UPLOAD["用户上传文件<br/>pdf/docx/md/txt/xlsx/html/csv"]
+    --> VALIDATE["① 文件校验<br/>扩展名白名单 · SHA256哈希"]
+    --> SAVE["② 存储到 data/uploads/<br/>创建 PG 记录 (status=pending)"]
+    --> EXTRACT["③ 内容提取 ExtractionRouter"]
+
+    EXTRACT --> STANDARD["Standard 路径<br/>PyMuPDF/pdf · python-docx/docx<br/>openpyxl/xlsx · 正则/md/txt"]
+    EXTRACT --> PRECISION["Precision 路径<br/>MinerU Docker API<br/>异步高精度PDF解析"]
+    EXTRACT --> NORMALIZE["Normalizer 统一化<br/>→ ParsedBlock 列表<br/>(block_type, content, page)"]
+
+    STANDARD --> NORMALIZE
+    PRECISION --> NORMALIZE
+
+    NORMALIZE --> CHUNK["④ 文本切分 ChunkingPipeline"]
+    CHUNK --> FIXED["fixed_token 策略<br/>tiktoken(cl100k_base)<br/>512 tokens / 64 overlap"]
+    CHUNK --> PARA["paragraph 策略<br/>段落感知切分<br/>保留标题层级与页面"]
+
+    FIXED --> ENRICH{"⑤ LLM元数据增强<br/>(可选 enrich_metadata)"}
+    PARA --> ENRICH
+
+    ENRICH -->|"是"| LLM_ENRICH["LLM并发增强(semaphore=3)<br/>每chunk生成:<br/>· 摘要 summary<br/>· 关键词 keywords<br/>· 假设问题 questions"]
+    ENRICH -->|"否"| EMBED["⑥ 向量化<br/>Ollama bge-m3<br/>1024维向量"]
+
+    LLM_ENRICH --> EMBED
+    EMBED --> PERSIST["⑦ 双库写入"]
+
+    PERSIST --> PG_W["PostgreSQL chunks表<br/>文本 + 元数据"]
+    PERSIST --> QD_W["Qdrant rag_chunks<br/>向量 + payload"]
+
+    PG_W --> GRAPH_ASYNC["⑧ 图谱构建 (后台异步)"]
+    QD_W --> GRAPH_ASYNC
+
+    GRAPH_ASYNC --> GRAPH_DETAIL["实体提取→去重→写Kuzu<br/>→ChunkNode关联<br/>→Leiden社区检测<br/>→社区摘要+向量化→Qdrant"]
+  </div>
+  <div class="tag-row">
+    <span class="tag blue">7种文件格式</span>
+    <span class="tag purple">2种解析路径</span>
+    <span class="tag green">2种切分策略</span>
+    <span class="tag yellow">可选LLM增强</span>
+    <span class="tag pink">后台图谱构建</span>
+  </div>
+</div>
+
+<!-- ==================== 3. RETRIEVAL PIPELINE ==================== -->
+<div class="section">
+  <h2>三、查询与检索管线</h2>
+  <div class="mermaid">
+flowchart TD
+    QUERY["用户提问"]
+    --> INTENT["① 意图分类 IntentClassifier<br/>规则匹配 + LLM判断"]
+
+    INTENT -->|"闲聊 chitchat"| FREE["FreeChatGenerator<br/>无上下文自由对话"]
+    INTENT -->|"知识 knowledge"| MQR["② 多查询召回 MultiQueryRecaller<br/>LLM生成3个查询变体"]
+
+    MQR --> DENSE["Dense 召回<br/>Qdrant向量检索<br/>bge-m3嵌入查询"]
+    MQR --> BM25["BM25 召回<br/>内存关键词匹配<br/>PostgreSQL chunks"]
+
+    MQR --> GRAPH_LOCAL["③ Graph Local 召回<br/>LLM提取查询实体<br/>→Kuzu搜索实体<br/>→MENTIONS关联chunk"]
+    MQR --> GRAPH_GLOBAL["④ Graph Global 召回<br/>嵌入查询向量<br/>→Qdrant rag_communities<br/>→社区实体→chunk"]
+
+    DENSE --> FUSION
+    BM25 --> FUSION
+    GRAPH_LOCAL --> FUSION
+    GRAPH_GLOBAL --> FUSION
+
+    FUSION["⑤ RRF 融合<br/>Reciprocal Rank Fusion k=60<br/>权重: Dense×1.0 BM25×0.8<br/>GraphLocal×0.6 GraphGlobal×0.5<br/>→ top-20"]
+    --> RERANK["⑥ 级联重排序 CascadeReranker<br/>Stage1: 分数阈值过滤(>0.3)<br/>Stage2: LLM逐条相关性评分"]
+    --> FILTER{"⑦ 相关性阈值 ≥0.5"}
+
+    FILTER -->|"全部低于阈值"| FREE
+    FILTER -->|"有相关结果"| ASSEMBLE["⑧ 上下文组装 ContextAssembler<br/>截断~4000 tokens<br/>构建来源引用 SourceRef"]
+
+    ASSEMBLE --> GENERATE["⑨ 答案生成<br/>PromptBuilder 构建提示词<br/>DirectGenerator<br/>Qwen3.5:9b 流式输出"]
+
+    GENERATE --> RESPONSE["SSE 流式响应<br/>event:source → 引用来源<br/>event:token → 逐字输出<br/>event:done → 策略+幻觉得分"]
+  </div>
+  <div class="tag-row">
+    <span class="tag blue">意图感知路由</span>
+    <span class="tag purple">4路并行召回</span>
+    <span class="tag green">RRF加权融合</span>
+    <span class="tag yellow">LLM级联重排序</span>
+    <span class="tag pink">流式SSE响应</span>
+    <span class="tag red">幻觉得分检测</span>
+  </div>
+</div>
+
+<!-- ==================== 4. GRAPH BUILDING ==================== -->
+<div class="section">
+  <h2>四、知识图谱构建流程</h2>
+  <div class="mermaid">
+flowchart TD
+    CHUNKS["文档 Chunk 列表"]
+    --> EXTRACT["① 实体/关系提取 EntityExtractor<br/>LLM并发提取 (semaphore=2)<br/>每chunk最多15个实体"]
+
+    EXTRACT --> DEDUP["② 实体去重合并<br/>名称大小写不敏感<br/>关系按(source,target,relation)合并"]
+
+    DEDUP --> WRITE["③ 写入 Kuzu 图数据库"]
+
+    WRITE --> NODES["节点表<br/>Entity(name,type,description,frequency)<br/>ChunkNode(id,doc_id,text_preview)"]
+    WRITE --> EDGES["关系表<br/>RELATED_TO(Entity→Entity, relation, description)<br/>MENTIONS(ChunkNode→Entity, count, weight)"]
+
+    NODES --> COMMUNITY
+    EDGES --> COMMUNITY
+
+    COMMUNITY["④ 社区检测 CommunityDetector<br/>python-igraph + leidenalg"]
+
+    COMMUNITY --> LEIDEN["Leiden Modularity 算法<br/>max_levels=3, min_size=5<br/>递归分层检测<br/>父社区通过实体重叠判定(>50%)"]
+
+    LEIDEN --> SUMMARIZE["⑤ 社区摘要 CommunitySummarizer<br/>LLM生成标题(≤15字)+摘要(≤200字)<br/>level-0单独摘要, 父社区聚合子社区"]
+
+    SUMMARIZE --> EMBED_COMM["⑥ 社区向量化<br/>bge-m3 embedding + L2归一化<br/>存入 Qdrant rag_communities"]
+
+    EMBED_COMM --> DONE["图谱就绪<br/>支持 GraphLocal + GraphGlobal 召回"]
+  </div>
+  <div class="tag-row">
+    <span class="tag pink">LLM实体抽取</span>
+    <span class="tag purple">8种实体类型</span>
+    <span class="tag green">Leiden社区发现</span>
+    <span class="tag yellow">3层社区层级</span>
+    <span class="tag blue">社区向量化检索</span>
+  </div>
+</div>
+
+<!-- ==================== 5. TWO-COL: PG + KUZU ==================== -->
+<div class="two-col">
+  <div class="col-section">
+    <h3>PostgreSQL 数据模型</h3>
+    <div class="mermaid">
+erDiagram
+    documents ||--o{ chunks : "cascade"
+    documents ||--o{ parse_tasks : "tracks"
+    documents ||--o{ images : "contains"
+    chunks ||--o{ chunk_relations : "source"
+    chunks ||--o{ chunk_relations : "target"
+    chat_sessions ||--o{ chat_messages : "contains"
+
+    documents {
+        uuid id PK
+        string title
+        string file_name
+        string file_type
+        int file_size
+        string file_path
+        string parse_method
+        string status "pending-parsing-chunking-indexing-graph_building-indexed-failed"
+        int chunk_count
+        jsonb metadata
+        timestamp created_at updated_at indexed_at
+    }
+
+    chunks {
+        uuid id PK
+        uuid doc_id FK
+        int chunk_index
+        text text
+        text summary
+        text keywords
+        text heading_hierarchy
+        int page_range
+        text block_types
+        int token_count
+        string split_strategy
+        uuid parent_id FK
+        jsonb metadata
+    }
+
+    chat_sessions {
+        uuid id PK
+        string title
+        timestamp created_at updated_at
+    }
+
+    chat_messages {
+        uuid id PK
+        uuid session_id FK
+        string role
+        text content
+        jsonb sources
+        jsonb timings
+        timestamp created_at
+    }
+    </div>
+  </div>
+  <div class="col-section">
+    <h3>Kuzu 图数据库 Schema</h3>
+    <div class="mermaid">
+graph LR
+    subgraph NODES["节点表 (3类)"]
+        ENTITY["Entity<br/>name(PK) type<br/>description frequency"]
+        CHUNKN["ChunkNode<br/>id(PK) doc_id<br/>text_preview"]
+        COMMUN["Community<br/>id(PK) level title<br/>summary generated"]
+    end
+
+    subgraph RELS["关系表 (4类)"]
+        RELATED["RELATED_TO<br/>Entity→Entity<br/>relation description"]
+        MENTIONS["MENTIONS<br/>ChunkNode→Entity<br/>count weight"]
+        BELONGS["BELONGS_TO<br/>Entity→Community"]
+        PARENT["PARENT_OF<br/>Community→Community<br/>level"]
+    end
+
+    CHUNKN -.->|MENTIONS| ENTITY
+    ENTITY -.->|RELATED_TO| ENTITY
+    ENTITY -.->|BELONGS_TO| COMMUN
+    COMMUN -.->|PARENT_OF| COMMUN
+    </div>
+  </div>
+</div>
+
+<!-- ==================== 6. FRONTEND ==================== -->
+<div class="section">
+  <h2>五、前端架构</h2>
+  <div class="mermaid">
+graph TB
+    subgraph ROUTER["Vue Router (4路由)"]
+        R1["/ → ChatView"]
+        R2["/documents → DocumentsView"]
+        R3["/documents/:id → DocumentDetailView"]
+        R4["/graph → GraphView"]
+    end
+
+    subgraph VIEWS["页面"]
+        V1["ChatView<br/>会话侧边栏<br/>SSE流式对话<br/>Markdown渲染<br/>来源引用展示"]
+        V2["DocumentsView<br/>搜索+状态筛选+类型过滤<br/>分页(20条/页)<br/>多文件上传队列<br/>批量选择/删除"]
+        V3["DocumentDetailView<br/>文档信息·元数据编辑<br/>PDF.js/Markdown/HTML预览<br/>Chunk列表展开<br/>重新处理·删除确认"]
+        V4["GraphView<br/>D3.js力导向图<br/>实体搜索<br/>双击扩展邻居<br/>悬停高亮·拖拽·缩放"]
+    end
+
+    subgraph COMPONENTS["组件"]
+        C1["SessionList"]
+        C2["DocumentPreview<br/>PDF.js/Marked/HTML"]
+        C3["ChunkViewer"]
+    end
+
+    subgraph SERVICES["服务层"]
+        S1["api.ts (Axios)<br/>documents/chat/sessions"]
+        S2["graphApi.ts (Axios)<br/>graph探索API"]
+    end
+
+    ROUTER --> VIEWS
+    VIEWS --> COMPONENTS
+    VIEWS --> SERVICES
+    SERVICES --> BACKEND["FastAPI / REST + SSE"]
+  </div>
+</div>
+
+<!-- ==================== 7. API ==================== -->
+<div class="section">
+  <h2>六、API 全景</h2>
+  <div class="mermaid">
+graph LR
+    subgraph DOC["api/documents"]
+        direction TB
+        D1["POST /upload 上传+完整管线"]
+        D2["GET / 列表(搜索/筛选/分页)"]
+        D3["GET /:id 详情"]
+        D4["PATCH /:id 更新标题/元数据"]
+        D5["GET /:id/download 下载原文件"]
+        D6["GET /:id/preview PDF/MD/HTML预览"]
+        D7["GET /:id/stats Chunk统计"]
+        D8["GET /:id/chunks Chunk列表"]
+        D9["POST /:id/reprocess 重新处理"]
+        D10["DELETE /:id 级联删除"]
+    end
+    subgraph CHAT["api/chat"]
+        C1["POST / 非流式对话"]
+        C2["POST /stream SSE流式"]
+    end
+    subgraph SESS["api/sessions"]
+        SS1["POST / 创建"]
+        SS2["GET / 列表"]
+        SS3["GET /:id 详情+消息"]
+        SS4["PUT /:id 重命名"]
+        SS5["DELETE /:id 删除"]
+    end
+    subgraph GRAPH["api/graph"]
+        G1["GET /explore 全局探索"]
+        G2["GET /search?q= 搜索实体"]
+        G3["GET /entities/:name 实体详情"]
+        G4["GET /neighbors 邻居查询"]
+        G5["GET /community/:id 社区详情"]
+        G6["GET /overview 图谱统计"]
+        G7["GET /doc/:doc_id 文档子图"]
+    end
+  </div>
+</div>
+
+<!-- ==================== 8. LLM USAGE ==================== -->
+<div class="section">
+  <h2>七、LLM 调用全景图</h2>
+  <div class="mermaid">
+graph TB
+    OLLAMA["Ollama<br/>Embedding: bge-m3 (1024维)<br/>Generation: qwen3.5:9b"]
+
+    OLLAMA --> E1["文档摄入<br/>· 元数据增强(summary+keywords+questions)"]
+    OLLAMA --> E2["图谱构建<br/>· 实体+关系提取<br/>· 社区摘要生成"]
+    OLLAMA --> E3["查询分析<br/>· 意图分类(knowledge/chitchat)<br/>· 多查询变体生成(×3)<br/>· HyDE假设文档<br/>· QueryAnalyzer实体提取"]
+    OLLAMA --> E4["检索增强<br/>· LLM Reranker相关性评分<br/>· Graph Local查询实体提取"]
+    OLLAMA --> E5["答案生成<br/>· DirectGenerator(RAG)<br/>· FreeChatGenerator(闲聊)<br/>· 流式逐字输出<br/>· 幻觉得分检测"]
+  </div>
+</div>
+
+<div class="footer">RAG Knowledge Base System Architecture &mdash; Generated 2026-06-30</div>
+
+</div>
+
+<script>
+  mermaid.initialize({
+    startOnLoad: true,
+    theme: 'dark',
+    themeVariables: {
+      fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+      fontSize: '13px',
+      primaryColor: '#1e3a5f',
+      primaryTextColor: '#e2e8f0',
+      primaryBorderColor: '#38bdf8',
+      lineColor: '#64748b',
+      secondaryColor: '#1e293b',
+      tertiaryColor: '#0f172a',
+    },
+    flowchart: { useMaxWidth: true, htmlLabels: true, curve: 'basis' },
+    er: { useMaxWidth: true },
+  });
+</script>
+</body>
+</html>

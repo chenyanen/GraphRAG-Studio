@@ -56,13 +56,19 @@ class QdrantStore:
         top_k: int = 20,
         doc_id: str | None = None,
         collection_name: str | None = None,
+        tenant_id: str | None = None,
+        kb_ids: list[str] | None = None,
     ) -> list[dict]:
         coll_name = collection_name or settings.qdrant_collection
-        query_filter = None
+        conditions = []
         if doc_id:
-            query_filter = Filter(must=[
-                FieldCondition(key="doc_id", match=MatchValue(value=doc_id))
-            ])
+            conditions.append(FieldCondition(key="doc_id", match=MatchValue(value=doc_id)))
+        if tenant_id:
+            conditions.append(FieldCondition(key="tenant_id", match=MatchValue(value=tenant_id)))
+        if kb_ids:
+            from qdrant_client.models import MatchAny
+            conditions.append(FieldCondition(key="kb_id", match=MatchAny(values=kb_ids)))
+        query_filter = Filter(must=conditions) if conditions else None
 
         results = self.client.query_points(
             collection_name=coll_name,

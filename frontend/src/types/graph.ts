@@ -14,17 +14,30 @@ export interface GraphRelation {
   description: string
 }
 
+export interface Community {
+  id: number
+  level: number
+  title: string
+  summary: string
+  entity_count: number
+}
+
+export interface CommunityDetail extends Community {
+  entities: GraphEntity[]
+  children: { id: number; level: number; title: string }[]
+}
+
 export interface GraphSearchResult {
   entities: GraphEntity[]
   relations: GraphRelation[]
-  communities: any[]
+  communities: Community[]
 }
 
 export interface GraphOverview {
   entity_count: number
   relation_count: number
   community_count: number
-  top_communities: any[]
+  top_communities: Community[]
 }
 
 export interface GraphNeighborResult {

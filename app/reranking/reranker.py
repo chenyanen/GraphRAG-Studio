@@ -5,6 +5,7 @@ accurate ranking than embedding similarity alone.
 """
 import json
 import logging
+import time
 import asyncio
 from app.models.response import RecallResult
 from app.llm.client import llm_client
@@ -101,7 +102,8 @@ class CascadeReranker:
     """Multi-stage cascading reranker."""
 
     def __init__(self):
-        self.llm_reranker = LLMReranker()
+        from app.reranking.cross_encoder import cross_encoder_reranker
+        self.reranker = cross_encoder_reranker
 
     async def rerank(
         self,
@@ -109,17 +111,22 @@ class CascadeReranker:
         results: list[RecallResult],
         top_k: int = 8,
     ) -> list[RecallResult]:
-        """Perform cascading rerank: initial filter then LLM rerank."""
+        """Perform cascading rerank: pre-filter then cross-encoder rerank."""
         if not results:
             return []
 
         # Stage 1: Pre-filter by score threshold
+        t0 = time.time()
         pre_filtered = [r for r in results if r.score > 0.3]
         if len(pre_filtered) < top_k:
             pre_filtered = results[:top_k * 2]
+        self._last_prefilter_time = round(time.time() - t0, 3)
 
-        # Stage 2: LLM rerank (only rerank top_k results)
-        return await self.llm_reranker.rerank(query, pre_filtered, top_k)
+        # Stage 2: Cross-encoder rerank
+        t0 = time.time()
+        result = await self.reranker.rerank(query, pre_filtered, top_k)
+        self._last_cross_encoder_time = round(time.time() - t0, 3)
+        return result
 
 
 cascade_reranker = CascadeReranker()

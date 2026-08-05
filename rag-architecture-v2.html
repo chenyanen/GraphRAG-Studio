@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>RAG Knowledge Base - System Architecture v2</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: 'JetBrains Mono', 'SF Mono', monospace; background: #0f172a; color: #e2e8f0; padding: 24px; }
+  h1 { text-align: center; font-size: 20px; color: #38bdf8; margin-bottom: 6px; }
+  .subtitle { text-align: center; font-size: 11px; color: #64748b; margin-bottom: 24px; }
+
+  .diagram { max-width: 1200px; margin: 0 auto; }
+
+  /* Layer labels */
+  .layer-label { font-size: 10px; color: #475569; text-transform: uppercase; letter-spacing: 2px; margin: 20px 0 8px; padding-left: 4px; }
+
+  /* Box styles */
+  .row { display: flex; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+  .box {
+    border: 1px solid #1e293b; border-radius: 8px; padding: 12px;
+    background: #1e293b; flex: 1; min-width: 140px;
+  }
+  .box-title { font-size: 11px; font-weight: 700; margin-bottom: 6px; display: flex; align-items: center; gap: 6px; }
+  .box-body { font-size: 10px; color: #94a3b8; line-height: 1.6; }
+  .box-body code { background: #0f172a; padding: 1px 4px; border-radius: 3px; font-size: 9px; color: #38bdf8; }
+
+  /* Color themes */
+  .blue { border-color: #1d4ed8; }
+  .blue .box-title { color: #60a5fa; }
+  .green { border-color: #15803d; }
+  .green .box-title { color: #4ade80; }
+  .purple { border-color: #6b21a8; }
+  .purple .box-title { color: #c084fc; }
+  .orange { border-color: #b45309; }
+  .orange .box-title { color: #fb923c; }
+  .pink { border-color: #be185d; }
+  .pink .box-title { color: #f472b6; }
+  .cyan { border-color: #0e7490; }
+  .cyan .box-title { color: #22d3ee; }
+  .slate { border-color: #334155; }
+  .slate .box-title { color: #94a3b8; }
+  .yellow { border-color: #a16207; }
+  .yellow .box-title { color: #facc15; }
+
+  /* Full-width box */
+  .full { flex: 1 1 100%; }
+
+  /* Infra boxes */
+  .infra-row { display: flex; gap: 12px; margin-bottom: 12px; }
+  .infra-box {
+    border: 1px dashed #334155; border-radius: 8px; padding: 10px 14px;
+    background: #0f172a; flex: 1; text-align: center;
+  }
+  .infra-box .name { font-size: 12px; font-weight: 700; color: #38bdf8; }
+  .infra-box .desc { font-size: 9px; color: #64748b; margin-top: 2px; }
+  .infra-box .port { font-size: 9px; color: #475569; margin-top: 2px; }
+
+  /* Arrows */
+  .arrow-section { text-align: center; padding: 6px 0; color: #334155; font-size: 14px; letter-spacing: 4px; }
+
+  /* Flow section */
+  .flow-section { margin-top: 24px; }
+  .flow-title { font-size: 13px; font-weight: 700; color: #38bdf8; margin-bottom: 12px; border-bottom: 1px solid #1e293b; padding-bottom: 6px; }
+  .flow-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+  .flow-step {
+    background: #1e293b; border: 1px solid #334155; border-radius: 6px;
+    padding: 6px 10px; font-size: 10px; color: #e2e8f0; white-space: nowrap;
+  }
+  .flow-arrow { color: #334155; font-size: 12px; }
+  .flow-branch { color: #475569; font-size: 9px; padding: 0 4px; }
+
+  /* Legend */
+  .legend { margin-top: 20px; display: flex; gap: 16px; flex-wrap: wrap; justify-content: center; }
+  .legend-item { display: flex; align-items: center; gap: 4px; font-size: 9px; color: #64748b; }
+  .legend-dot { width: 8px; height: 8px; border-radius: 2px; }
+
+  /* Responsive */
+  @media (max-width: 768px) {
+    .row { flex-direction: column; }
+    .infra-row { flex-direction: column; }
+  }
+</style>
+</head>
+<body>
+
+<h1>RAG Knowledge Base System Architecture</h1>
+<p class="subtitle">Multi-Tenant | Five-Path Hybrid Retrieval | GraphRAG | Context Management</p>
+
+<div class="diagram">
+
+  <!-- ========== Client Layer ========== -->
+  <div class="layer-label">Client Layer</div>
+  <div class="row">
+    <div class="box blue full">
+      <div class="box-title">Vue 3 Frontend (port 3000)</div>
+      <div class="box-body">
+        <strong>Views:</strong> LoginView | ChatView | DocumentsView | DocumentDetailView | GraphView<br>
+        <strong>Services:</strong> axios + SSE stream | JWT token in localStorage | Route guard (/login)<br>
+        <strong>Features:</strong> Multi-turn chat with session sidebar | Document upload/manage | Knowledge graph visualization
+      </div>
+    </div>
+  </div>
+
+  <div class="arrow-section">&#x25BC; HTTP / SSE &#x25BC;</div>
+
+  <!-- ========== API Layer ========== -->
+  <div class="layer-label">API Gateway (FastAPI)</div>
+  <div class="row">
+    <div class="box purple" style="flex: 0.6;">
+      <div class="box-title">Middleware</div>
+      <div class="box-body">
+        <code>CORSMiddleware</code><br>
+        <code>AuthMiddleware</code><br>
+        JWT Bearer token validation<br>
+        Inject user/tenant/role
+      </div>
+    </div>
+    <div class="box blue">
+      <div class="box-title">/api/auth</div>
+      <div class="box-body">login | me | change-password</div>
+    </div>
+    <div class="box blue">
+      <div class="box-title">/api/documents</div>
+      <div class="box-body">upload | list | get | delete | preview | reprocess | chunks</div>
+    </div>
+    <div class="box blue">
+      <div class="box-title">/api/chat</div>
+      <div class="box-body">POST / (sync) | POST /stream (SSE)<br>Intent classify | Retrieve | Rerank | Generate</div>
+    </div>
+    <div class="box blue">
+      <div class="box-title">/api/sessions</div>
+      <div class="box-body">CRUD | messages | tenant-scoped</div>
+    </div>
+    <div class="box blue">
+      <div class="box-title">/api/graph</div>
+      <div class="box-body">explore | search | entities | neighbors | community | overview</div>
+    </div>
+    <div class="box blue" style="flex: 0.5;">
+      <div class="box-title">/api/tenants</div>
+      <div class="box-body">admin-only<br>tenant + user CRUD</div>
+    </div>
+  </div>
+
+  <div class="arrow-section">&#x25BC; &#x25BC; &#x25BC;</div>
+
+  <!-- ========== Core Pipeline ========== -->
+  <div class="layer-label">Core Pipeline</div>
+  <div class="row">
+    <!-- Context Manager -->
+    <div class="box yellow" style="flex: 0.7;">
+      <div class="box-title">Context Manager</div>
+      <div class="box-body">
+        <code>app/context/manager.py</code><br>
+        Load summary: Redis &rarr; DB fallback<br>
+        Recent 3 message pairs<br>
+        Async compression at 12+ msgs<br>
+        Token budget: ~9500 total
+      </div>
+    </div>
+
+    <!-- Intent Classifier -->
+    <div class="box cyan" style="flex: 0.5;">
+      <div class="box-title">Intent Classifier</div>
+      <div class="box-body">
+        <code>app/retrieval/intent/</code><br>
+        Rule patterns + LLM<br>
+        Returns: <code>chitchat</code> | <code>knowledge</code>
+      </div>
+    </div>
+
+    <!-- Retrieval Pipeline -->
+    <div class="box green" style="flex: 1.5;">
+      <div class="box-title">Five-Path Hybrid Retrieval</div>
+      <div class="box-body">
+        <strong>1. Multi-Query</strong> &mdash; LLM generates 3 variants &rarr; Dense + BM25 each<br>
+        <strong>2. HyDE</strong> &mdash; LLM hypothetical answer &rarr; embed &rarr; vector search<br>
+        <strong>3. Graph Local</strong> &mdash; LLM extract entities &rarr; Kuzu traversal &rarr; chunks<br>
+        <strong>4. Graph Global</strong> &mdash; embed query &rarr; community summaries &rarr; chunks<br>
+        <strong>5. RRF Fusion</strong> &mdash; weights [1.0, 0.8, 0.7, 0.6, 0.5] &rarr; top 30<br>
+        <strong>6. Cascade Rerank</strong> &mdash; prefilter + cross-encoder &rarr; top_k<br>
+        <strong>7. Threshold</strong> &mdash; score &lt; 0.3 discarded
+      </div>
+    </div>
+
+    <!-- Generation -->
+    <div class="box orange" style="flex: 0.8;">
+      <div class="box-title">Generation</div>
+      <div class="box-body">
+        <strong>PromptBuilder</strong><br>
+        system + history + [sources] + query<br><br>
+        <strong>DirectGenerator</strong> &mdash; with context<br>
+        <strong>FreeChatGenerator</strong> &mdash; chitchat/no context<br>
+        <strong>HallucinationDetector</strong> (available)
+      </div>
+    </div>
+  </div>
+
+  <div class="arrow-section">&#x25BC; &#x25BC; &#x25BC;</div>
+
+  <!-- ========== GraphRAG Layer ========== -->
+  <div class="layer-label">GraphRAG Layer</div>
+  <div class="row">
+    <div class="box purple">
+      <div class="box-title">Entity Extractor</div>
+      <div class="box-body">
+        <code>app/graph/extractor.py</code><br>
+        LLM extracts 8 entity types<br>
+        PERSON | ORG | LOCATION | EVENT<br>
+        CONCEPT | DATE | PRODUCT | METRIC
+      </div>
+    </div>
+    <div class="box purple">
+      <div class="box-title">Graph Builder</div>
+      <div class="box-body">
+        <code>app/graph/builder.py</code><br>
+        Extract &rarr; Merge &rarr; Match &rarr; Infer relations<br>
+        Write to Kuzu + Qdrant embeddings<br>
+        Per-document pipeline
+      </div>
+    </div>
+    <div class="box purple">
+      <div class="box-title">Community Detection</div>
+      <div class="box-body">
+        <code>app/graph/community.py</code><br>
+        Leiden algorithm (python-igraph)<br>
+        Hierarchical: up to 3 levels<br>
+        LLM summarization per community
+      </div>
+    </div>
+    <div class="box purple">
+      <div class="box-title">Entity Fusion</div>
+      <div class="box-body">
+        <code>app/graph/fusion.py</code><br>
+        Embedding similarity matching<br>
+        LLM disambiguation for ambiguous pairs<br>
+        Midnight cron schedule
+      </div>
+    </div>
+  </div>
+
+  <div class="arrow-section">&#x25BC; &#x25BC; &#x25BC;</div>
+
+  <!-- ========== Storage Layer ========== -->
+  <div class="layer-label">Storage Layer</div>
+  <div class="infra-row">
+    <div class="infra-box">
+      <div class="name">PostgreSQL + pg_jieba</div>
+      <div class="desc">Metadata | Chunks | FTS (tsvector) | Sessions | Users | Tenants | RLS</div>
+      <div class="port">port 5433</div>
+    </div>
+    <div class="infra-box">
+      <div class="name">Redis 7</div>
+      <div class="desc">Session summary cache (24h TTL)<br>DB fallback on miss</div>
+      <div class="port">port 6379</div>
+    </div>
+    <div class="infra-box">
+      <div class="name">Qdrant 1.12</div>
+      <div class="desc">rag_chunks | rag_communities | entity_embeddings<br>Vector search with tenant_id filter</div>
+      <div class="port">port 6333</div>
+    </div>
+    <div class="infra-box">
+      <div class="name">Kuzu (embedded)</div>
+      <div class="desc">Entity | ChunkNode | DocumentNode | Community<br>MENTIONS | RELATED_TO | BELONGS_TO_DOC</div>
+      <div class="port">data/kuzu_db/</div>
+    </div>
+    <div class="infra-box">
+      <div class="name">File System</div>
+      <div class="desc">data/uploads/ | data/images/<br>SHA256 dedup</div>
+      <div class="port">local disk</div>
+    </div>
+  </div>
+
+  <div class="arrow-section">&#x25BC; &#x25BC; &#x25BC;</div>
+
+  <!-- ========== External Services ========== -->
+  <div class="layer-label">External Services</div>
+  <div class="infra-row">
+    <div class="infra-box">
+      <div class="name">Ollama</div>
+      <div class="desc">Local LLM (Qwen) + Embedding (BGE-M3)</div>
+      <div class="port">host:11434</div>
+    </div>
+    <div class="infra-box">
+      <div class="name">Xiaomi MiMo API</div>
+      <div class="desc">Cloud LLM (mimo-v2.5-pro)<br>OpenAI-compatible</div>
+      <div class="port">token-plan-cn.xiaomimimo.com</div>
+    </div>
+    <div class="infra-box">
+      <div class="name">SiliconFlow API</div>
+      <div class="desc">Embedding (BAAI/bge-m3) + Reranker (bge-reranker-v2-m3)</div>
+      <div class="port">api.siliconflow.cn</div>
+    </div>
+    <div class="infra-box">
+      <div class="name">MinerU</div>
+      <div class="desc">Precision PDF parsing</div>
+      <div class="port">port 8888 (optional)</div>
+    </div>
+  </div>
+
+  <!-- ========== Data Flows ========== -->
+  <div class="flow-section">
+    <div class="flow-title">Document Ingestion Flow</div>
+    <div class="flow-row">
+      <span class="flow-step">Upload</span><span class="flow-arrow">&rarr;</span>
+      <span class="flow-step">FileStore.save</span><span class="flow-arrow">&rarr;</span>
+      <span class="flow-step">Postgres.create_doc</span><span class="flow-arrow">&rarr;</span>
+      <span class="flow-step">Extract (PDF/Docx/MD/...)</span><span class="flow-arrow">&rarr;</span>
+      <span class="flow-step">Chunk (fixed_token/paragraph)</span><span class="flow-arrow">&rarr;</span>
+      <span class="flow-step">Embed (BGE-M3)</span><span class="flow-arrow">&rarr;</span>
+      <span class="flow-step">Qdrant.upsert</span><span class="flow-arrow">&rarr;</span>
+      <span class="flow-step">Graph Build (background)</span>
+    </div>
+  </div>
+
+  <div class="flow-section">
+    <div class="flow-title">Chat Query Flow</div>
+    <div class="flow-row">
+      <span class="flow-step" style="border-color:#be185d;">Request + JWT</span><span class="flow-arrow">&rarr;</span>
+      <span class="flow-step" style="border-color:#6b21a8;">Auth Middleware</span><span class="flow-arrow">&rarr;</span>
+      <span class="flow-step" style="border-color:#a16207;">Load Context (Redis&rarr;DB)</span><span class="flow-arrow">&rarr;</span>
+      <span class="flow-step" style="border-color:#0e7490;">Intent Classify</span>
+    </div>
+    <div class="flow-row">
+      <span class="flow-branch">chitchat &rarr;</span>
+      <span class="flow-step" style="border-color:#b45309;">FreeChatGenerator (history+query)</span>
+    </div>
+    <div class="flow-row">
+      <span class="flow-branch">knowledge &rarr;</span>
+      <span class="flow-step" style="border-color:#15803d;">5-Path Recall (parallel)</span><span class="flow-arrow">&rarr;</span>
+      <span class="flow-step" style="border-color:#15803d;">RRF Fusion</span><span class="flow-arrow">&rarr;</span>
+      <span class="flow-step" style="border-color:#15803d;">Cascade Rerank</span><span class="flow-arrow">&rarr;</span>
+      <span class="flow-step" style="border-color:#15803d;">Threshold Filter</span><span class="flow-arrow">&rarr;</span>
+      <span class="flow-step" style="border-color:#b45309;">Context Assembly</span><span class="flow-arrow">&rarr;</span>
+      <span class="flow-step" style="border-color:#b45309;">DirectGenerator (history+context+query)</span>
+    </div>
+    <div class="flow-row">
+      <span class="flow-arrow">&rarr;</span>
+      <span class="flow-step" style="border-color:#1d4ed8;">Save Message</span><span class="flow-arrow">&rarr;</span>
+      <span class="flow-step" style="border-color:#a16207;">Async: Compress if 12+ msgs</span><span class="flow-arrow">&rarr;</span>
+      <span class="flow-step" style="border-color:#a16207;">Write DB + Redis</span>
+    </div>
+  </div>
+
+  <!-- ========== Auth & RBAC ========== -->
+  <div class="flow-section">
+    <div class="flow-title">Auth & Multi-Tenant Isolation</div>
+    <div class="flow-row">
+      <span class="flow-step" style="border-color:#6b21a8;">Login (tenant+user+pass)</span><span class="flow-arrow">&rarr;</span>
+      <span class="flow-step" style="border-color:#6b21a8;">JWT (HS256, 24h)</span><span class="flow-arrow">&rarr;</span>
+      <span class="flow-step" style="border-color:#6b21a8;">AuthMiddleware</span><span class="flow-arrow">&rarr;</span>
+      <span class="flow-step" style="border-color:#6b21a8;">require_role(admin/editor/viewer)</span>
+    </div>
+    <div class="flow-row">
+      <span class="flow-step" style="border-color:#1d4ed8;">Postgres RLS (tenant_id)</span>
+      <span class="flow-step" style="border-color:#15803d;">Qdrant filter (tenant_id)</span>
+      <span class="flow-step" style="border-color:#6b21a8;">API route ownership check</span>
+    </div>
+  </div>
+
+  <!-- ========== Legend ========== -->
+  <div class="legend">
+    <div class="legend-item"><div class="legend-dot" style="background:#60a5fa;"></div>API / Client</div>
+    <div class="legend-item"><div class="legend-dot" style="background:#4ade80;"></div>Retrieval</div>
+    <div class="legend-item"><div class="legend-dot" style="background:#c084fc;"></div>GraphRAG</div>
+    <div class="legend-item"><div class="legend-dot" style="background:#fb923c;"></div>Generation</div>
+    <div class="legend-item"><div class="legend-dot" style="background:#facc15;"></div>Context Mgmt</div>
+    <div class="legend-item"><div class="legend-dot" style="background:#22d3ee;"></div>Classification</div>
+    <div class="legend-item"><div class="legend-dot" style="background:#94a3b8;"></div>Infrastructure</div>
+  </div>
+
+</div>
+
+</body>
+</html>

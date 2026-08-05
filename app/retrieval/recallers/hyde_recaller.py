@@ -24,6 +24,8 @@ class HyDERecaller:
         query: str,
         top_k: int = 10,
         doc_id: str | None = None,
+        tenant_id: str | None = None,
+        kb_ids: list[str] | None = None,
     ) -> list[RecallResult]:
         """Generate hypothetical document, then retrieve by its embedding."""
         # Generate hypothetical answer
@@ -40,6 +42,8 @@ class HyDERecaller:
             query_vector=hypothesis_vector,
             top_k=top_k,
             doc_id=doc_id,
+            tenant_id=tenant_id,
+            kb_ids=kb_ids,
         )
 
         # Convert to RecallResult

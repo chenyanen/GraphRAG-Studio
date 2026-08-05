@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings, ensure_dirs
 from app.storage.postgres_store import pg_store
 from app.storage.qdrant_store import qdrant_store
+from app.storage.redis_store import redis_store
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -34,6 +35,7 @@ async def lifespan(app: FastAPI):
     # Startup
     ensure_dirs()
     await pg_store.connect()
+    await redis_store.connect()
     qdrant_store.connect()
     qdrant_store.ensure_collection()
     qdrant_store.ensure_collection("rag_communities")
@@ -54,6 +56,7 @@ async def lifespan(app: FastAPI):
     yield
     # Shutdown
     fusion_task.cancel()
+    await redis_store.disconnect()
     if settings.graph_enabled:
         from app.graph.kuzu_store import kuzu_store
         kuzu_store.disconnect()
@@ -72,9 +75,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Auth middleware
+from app.api.middleware.auth import AuthMiddleware  # noqa: E402
+app.add_middleware(AuthMiddleware)
+
 # Include routers
 from app.api.routes import documents, chat, sessions, graph  # noqa: E402
+from app.api.routes import auth, tenants, knowledge_bases  # noqa: E402
 
+app.include_router(auth.router, prefix="/api/auth", tags=["auth"])
+app.include_router(tenants.router, prefix="/api/tenants", tags=["tenants"])
+app.include_router(knowledge_bases.router, prefix="/api/knowledge-bases", tags=["knowledge-bases"])
 app.include_router(documents.router, prefix="/api/documents", tags=["documents"])
 app.include_router(chat.router, prefix="/api/chat", tags=["chat"])
 app.include_router(sessions.router, prefix="/api/sessions", tags=["sessions"])

@@ -6,6 +6,7 @@ GraphGlobalRecaller: Query embedding → community summary search → entity chu
 import asyncio
 import json
 import logging
+import time
 from app.models.response import RecallResult
 from app.llm.client import llm_client
 from app.llm.embedder import embedder
@@ -36,29 +37,40 @@ class GraphLocalRecaller:
     """Recall chunks via entity linking and graph traversal."""
 
     async def recall(
-        self, query: str, top_k: int = 20, doc_id: str | None = None
+        self, query: str, top_k: int = 20, doc_id: str | None = None,
+        kb_ids: list[str] | None = None,
     ) -> list[RecallResult]:
         """Extract entities from query, find in graph, return related chunks."""
         try:
             # Step 1: Extract entities from query
+            t0 = time.time()
             query_entities = await self._extract_query_entities(query)
+            self._last_entity_extraction_time = round(time.time() - t0, 3)
             if not query_entities:
                 return []
 
             # Step 2: For each query entity, find matching entities in Kuzu
+            t0 = time.time()
             all_entity_names = []
-            for qe in query_entities:
-                matches = await kuzu_store.search_entities(qe, limit=5)
-                for m in matches:
-                    name = m.get("name", "")
-                    if name and name not in all_entity_names:
-                        all_entity_names.append(name)
+            search_kb_ids = kb_ids if kb_ids else [""]
+            for kb_id in search_kb_ids:
+                for qe in query_entities:
+                    matches = await kuzu_store.search_entities(qe, kb_id=kb_id, limit=5)
+                    for m in matches:
+                        name = m.get("name", "")
+                        if name and name not in all_entity_names:
+                            all_entity_names.append(name)
 
             if not all_entity_names:
+                self._last_graph_traversal_time = round(time.time() - t0, 3)
                 return []
 
             # Step 3: Get chunks mentioning these entities
-            chunk_rows = await kuzu_store.get_chunks_for_entities(all_entity_names, limit=top_k * 2)
+            chunk_rows = []
+            for kb_id in search_kb_ids:
+                rows = await kuzu_store.get_chunks_for_entities(all_entity_names, kb_id=kb_id, limit=top_k * 2)
+                chunk_rows.extend(rows)
+            self._last_graph_traversal_time = round(time.time() - t0, 3)
 
             # Step 4: Build RecallResults
             results = []
@@ -109,17 +121,20 @@ class GraphGlobalRecaller:
     """Recall chunks via community summary vector search."""
 
     async def recall(
-        self, query: str, top_k: int = 20, doc_id: str | None = None
+        self, query: str, top_k: int = 20, doc_id: str | None = None,
+        kb_ids: list[str] | None = None,
     ) -> list[RecallResult]:
         """Search community summaries for global context, then get entity chunks."""
         try:
             # Step 1: Embed query and search community summaries
+            t0 = time.time()
             query_vector = embedder.encode([query])[0]
             community_results = qdrant_store.search(
                 query_vector=query_vector,
                 top_k=5,
                 collection_name="rag_communities",
             )
+            self._last_community_search_time = round(time.time() - t0, 3)
 
             if not community_results:
                 return []
@@ -136,7 +151,13 @@ class GraphGlobalRecaller:
                 return []
 
             # Step 3: Get chunks for these entities
-            chunk_rows = await kuzu_store.get_chunks_for_entities(all_entity_names[:20], limit=top_k * 2)
+            t0 = time.time()
+            chunk_rows = []
+            search_kb_ids = kb_ids if kb_ids else [""]
+            for kb_id in search_kb_ids:
+                rows = await kuzu_store.get_chunks_for_entities(all_entity_names[:20], kb_id=kb_id, limit=top_k * 2)
+                chunk_rows.extend(rows)
+            self._last_chunk_fetch_time = round(time.time() - t0, 3)
 
             # Step 4: Build RecallResults
             results = []
@@ -147,7 +168,6 @@ class GraphGlobalRecaller:
                     continue
                 seen.add(cid)
 
-                # Score: community relevance * chunk weight
                 score = min(row.get("weight", 1.0) / 10.0, 0.8)
 
                 results.append(RecallResult(

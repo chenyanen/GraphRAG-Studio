@@ -1,0 +1,12 @@
+FROM postgres:16
+
+RUN apt-get update && apt-get install -y \
+    build-essential cmake git postgresql-server-dev-16 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN git clone --depth 1 https://github.com/jaiminpan/pg_jieba.git /tmp/pg_jieba \
+    && cd /tmp/pg_jieba \
+    && git submodule update --init --recursive \
+    && mkdir build && cd build \
+    && cmake .. && make && make install \
+    && rm -rf /tmp/pg_jieba

@@ -15,17 +15,20 @@ SCHEMA_DDL = [
     # Node tables
     """
     CREATE NODE TABLE IF NOT EXISTS Entity (
+        name_kb_id STRING,
         name STRING,
+        kb_id STRING,
         type STRING,
         description STRING,
         frequency INT64,
-        PRIMARY KEY (name)
+        PRIMARY KEY (name_kb_id)
     )
     """,
     """
     CREATE NODE TABLE IF NOT EXISTS ChunkNode (
         id STRING,
         doc_id STRING,
+        kb_id STRING,
         text_preview STRING,
         PRIMARY KEY (id)
     )
@@ -33,6 +36,7 @@ SCHEMA_DDL = [
     """
     CREATE NODE TABLE IF NOT EXISTS DocumentNode (
         id STRING,
+        kb_id STRING,
         title STRING,
         PRIMARY KEY (id)
     )
@@ -40,6 +44,7 @@ SCHEMA_DDL = [
     """
     CREATE NODE TABLE IF NOT EXISTS Community (
         id INT64,
+        kb_id STRING,
         level INT64,
         title STRING,
         summary STRING,
@@ -82,6 +87,16 @@ SCHEMA_DDL = [
 ]
 
 
+def _entity_key(name: str, kb_id: str) -> str:
+    """Build synthetic primary key for Entity: name|kb_id."""
+    return f"{name}|{kb_id}"
+
+
+def _esc(s: str) -> str:
+    """Escape single quotes for Cypher string literals."""
+    return s.replace("'", "\\'")
+
+
 class KuzuStore:
     """Manages Kuzu graph database for entity knowledge graph."""
 
@@ -98,10 +113,20 @@ class KuzuStore:
         self._db = None
 
     async def ensure_schema(self):
-        """Create node and relationship tables if they don't exist."""
+        """Create tables if they don't exist (idempotent)."""
         for ddl in SCHEMA_DDL:
             await self._execute_async(ddl.strip())
         logger.info("Kuzu schema ensured")
+
+    async def migrate_schema(self):
+        """Drop all tables and recreate with new schema (destroys all data)."""
+        for table in ["MENTIONS", "RELATED_TO", "BELONGS_TO", "BELONGS_TO_DOC", "PARENT_OF"]:
+            await self._execute_async(f"DROP TABLE IF EXISTS {table}")
+        for table in ["Entity", "ChunkNode", "DocumentNode", "Community"]:
+            await self._execute_async(f"DROP TABLE IF EXISTS {table}")
+        for ddl in SCHEMA_DDL:
+            await self._execute_async(ddl.strip())
+        logger.info("Kuzu schema migrated (all data dropped)")
 
     # ── Core execution ─────────────────────────────────────────
 
@@ -155,88 +180,83 @@ class KuzuStore:
 
     # ── Entity CRUD ────────────────────────────────────────────
 
-    async def upsert_entity(self, name: str, type_: str, description: str) -> None:
+    async def upsert_entity(self, name: str, type_: str, description: str, kb_id: str) -> None:
         """Insert or merge an entity node."""
-        name_escaped = name.replace("'", "\\'")
-        desc_escaped = description.replace("'", "\\'").replace('"', '\\"')
+        ek = _entity_key(name, kb_id)
         query = (
-            f"MERGE (e:Entity {{name: '{name_escaped}'}}) "
-            f"ON CREATE SET e.type = '{type_}', e.description = '{desc_escaped}', e.frequency = 1 "
+            f"MERGE (e:Entity {{name_kb_id: '{_esc(ek)}'}}) "
+            f"ON CREATE SET e.name = '{_esc(name)}', e.kb_id = '{_esc(kb_id)}', "
+            f"e.type = '{_esc(type_)}', e.description = '{_esc(description)}', e.frequency = 1 "
             f"ON MATCH SET e.frequency = e.frequency + 1"
         )
         await self._execute_async(query)
 
-    async def upsert_entities_batch(self, entities: list[dict]) -> None:
+    async def upsert_entities_batch(self, entities: list[dict], kb_id: str) -> None:
         """Batch upsert entities in a single thread dispatch."""
         queries = []
         for e in entities:
-            name = e["name"].replace("'", "\\'")
-            desc = e["description"].replace("'", "\\'").replace('"', '\\"')
+            ek = _entity_key(e["name"], kb_id)
             queries.append(
-                f"MERGE (e:Entity {{name: '{name}'}}) "
-                f"ON CREATE SET e.type = '{e['type']}', e.description = '{desc}', e.frequency = 1 "
+                f"MERGE (e:Entity {{name_kb_id: '{_esc(ek)}'}}) "
+                f"ON CREATE SET e.name = '{_esc(e['name'])}', e.kb_id = '{_esc(kb_id)}', "
+                f"e.type = '{_esc(e['type'])}', e.description = '{_esc(e['description'])}', e.frequency = 1 "
                 f"ON MATCH SET e.frequency = e.frequency + 1"
             )
         await self._execute_batch(queries)
 
-    async def upsert_relation(self, source: str, target: str, relation: str, description: str) -> None:
+    async def upsert_relation(self, source: str, target: str, relation: str, description: str, kb_id: str) -> None:
         """Insert a relationship between two entities."""
-        s = source.replace("'", "\\'")
-        t = target.replace("'", "\\'")
-        r = relation.replace("'", "\\'")
-        d = description.replace("'", "\\'").replace('"', '\\"')
-        # Ensure both entities exist first
+        sk = _entity_key(source, kb_id)
+        tk = _entity_key(target, kb_id)
         query = (
-            f"MATCH (a:Entity {{name: '{s}'}}), (b:Entity {{name: '{t}'}}) "
-            f"MERGE (a)-[rel:RELATED_TO {{relation: '{r}', description: '{d}'}}]->(b)"
+            f"MATCH (a:Entity {{name_kb_id: '{_esc(sk)}'}}), (b:Entity {{name_kb_id: '{_esc(tk)}'}}) "
+            f"MERGE (a)-[rel:RELATED_TO {{relation: '{_esc(relation)}', description: '{_esc(description)}'}}]->(b)"
         )
         await self._execute_async(query)
 
-    async def upsert_relations_batch(self, relations: list[dict]) -> None:
+    async def upsert_relations_batch(self, relations: list[dict], kb_id: str) -> None:
         """Batch upsert relations in a single thread dispatch."""
         queries = []
         for r in relations:
-            s = r["source"].replace("'", "\\'")
-            t = r["target"].replace("'", "\\'")
-            rel = r["relation"].replace("'", "\\'")
-            d = r["description"].replace("'", "\\'").replace('"', '\\"')
+            sk = _entity_key(r["source"], kb_id)
+            tk = _entity_key(r["target"], kb_id)
             queries.append(
-                f"MATCH (a:Entity {{name: '{s}'}}), (b:Entity {{name: '{t}'}}) "
-                f"MERGE (a)-[r:RELATED_TO {{relation: '{rel}', description: '{d}'}}]->(b)"
+                f"MATCH (a:Entity {{name_kb_id: '{_esc(sk)}'}}), (b:Entity {{name_kb_id: '{_esc(tk)}'}}) "
+                f"MERGE (a)-[r:RELATED_TO {{relation: '{_esc(r['relation'])}', description: '{_esc(r['description'])}'}}]->(b)"
             )
         await self._execute_batch(queries)
 
     # ── Chunk-Entity linking ───────────────────────────────────
 
-    async def upsert_chunk_node(self, chunk_id: str, doc_id: str, text_preview: str) -> None:
+    async def upsert_chunk_node(self, chunk_id: str, doc_id: str, text_preview: str, kb_id: str) -> None:
         """Insert or update a ChunkNode."""
-        tp = text_preview[:200].replace("'", "\\'").replace('"', '\\"')
+        tp = text_preview[:200]
         query = (
-            f"MERGE (c:ChunkNode {{id: '{chunk_id}'}}) "
-            f"ON CREATE SET c.doc_id = '{doc_id}', c.text_preview = '{tp}' "
-            f"ON MATCH SET c.text_preview = '{tp}'"
+            f"MERGE (c:ChunkNode {{id: '{_esc(chunk_id)}'}}) "
+            f"ON CREATE SET c.doc_id = '{_esc(doc_id)}', c.kb_id = '{_esc(kb_id)}', c.text_preview = '{_esc(tp)}' "
+            f"ON MATCH SET c.text_preview = '{_esc(tp)}'"
         )
         await self._execute_async(query)
 
-    async def link_chunk_entity(self, chunk_id: str, entity_name: str, weight: float = 1.0) -> None:
+    async def link_chunk_entity(self, chunk_id: str, entity_name: str, kb_id: str, weight: float = 1.0) -> None:
         """Link a chunk to an entity via MENTIONS."""
-        name_esc = entity_name.replace("'", "\\'")
+        ek = _entity_key(entity_name, kb_id)
         query = (
-            f"MATCH (c:ChunkNode {{id: '{chunk_id}'}}), (e:Entity {{name: '{name_esc}'}}) "
+            f"MATCH (c:ChunkNode {{id: '{_esc(chunk_id)}'}}), (e:Entity {{name_kb_id: '{_esc(ek)}'}}) "
             f"MERGE (c)-[m:MENTIONS]->(e) "
             f"ON CREATE SET m.count = 1, m.weight = {weight} "
             f"ON MATCH SET m.count = m.count + 1, m.weight = m.weight + {weight}"
         )
         await self._execute_async(query)
 
-    async def link_chunk_entities_batch(self, links: list[dict]) -> None:
+    async def link_chunk_entities_batch(self, links: list[dict], kb_id: str) -> None:
         """Batch link chunks to entities in a single thread dispatch."""
         queries = []
         for link in links:
-            name_esc = link["entity_name"].replace("'", "\\'")
+            ek = _entity_key(link["entity_name"], kb_id)
             w = link.get("weight", 1.0)
             queries.append(
-                f"MATCH (c:ChunkNode {{id: '{link['chunk_id']}'}}), (e:Entity {{name: '{name_esc}'}}) "
+                f"MATCH (c:ChunkNode {{id: '{_esc(link['chunk_id'])}'}}), (e:Entity {{name_kb_id: '{_esc(ek)}'}}) "
                 f"MERGE (c)-[m:MENTIONS]->(e) "
                 f"ON CREATE SET m.count = 1, m.weight = {w} "
                 f"ON MATCH SET m.count = m.count + 1, m.weight = m.weight + {w}"
@@ -245,49 +265,48 @@ class KuzuStore:
 
     # ── Document node operations ──────────────────────────────
 
-    async def upsert_document_node(self, doc_id: str, title: str) -> None:
+    async def upsert_document_node(self, doc_id: str, title: str, kb_id: str) -> None:
         """Create or update a DocumentNode."""
-        t = title[:100].replace("'", "\\'")
+        t = title[:100]
         query = (
-            f"MERGE (d:DocumentNode {{id: '{doc_id}'}}) "
-            f"ON CREATE SET d.title = '{t}' "
-            f"ON MATCH SET d.title = '{t}'"
+            f"MERGE (d:DocumentNode {{id: '{_esc(doc_id)}'}}) "
+            f"ON CREATE SET d.kb_id = '{_esc(kb_id)}', d.title = '{_esc(t)}' "
+            f"ON MATCH SET d.title = '{_esc(t)}'"
         )
         await self._execute_async(query)
 
-    async def link_entity_to_document(self, entity_name: str, doc_id: str, frequency: int = 1) -> None:
+    async def link_entity_to_document(self, entity_name: str, doc_id: str, kb_id: str, frequency: int = 1) -> None:
         """Link an entity to its document via BELONGS_TO_DOC."""
-        name_esc = entity_name.replace("'", "\\'")
+        ek = _entity_key(entity_name, kb_id)
         query = (
-            f"MATCH (e:Entity {{name: '{name_esc}'}}), (d:DocumentNode {{id: '{doc_id}'}}) "
+            f"MATCH (e:Entity {{name_kb_id: '{_esc(ek)}'}}), (d:DocumentNode {{id: '{_esc(doc_id)}'}}) "
             f"MERGE (e)-[b:BELONGS_TO_DOC]->(d) "
             f"ON CREATE SET b.frequency = {frequency} "
             f"ON MATCH SET b.frequency = b.frequency + {frequency}"
         )
         await self._execute_async(query)
 
-    async def get_doc_ids_for_entity(self, entity_name: str) -> list[str]:
+    async def get_doc_ids_for_entity(self, entity_name: str, kb_id: str) -> list[dict]:
         """Get document IDs that an entity belongs to."""
-        name_esc = entity_name.replace("'", "\\'")
+        ek = _entity_key(entity_name, kb_id)
         rows = await self._execute_with_columns(
-            f"MATCH (e:Entity {{name: '{name_esc}'}})-[:BELONGS_TO_DOC]->(d:DocumentNode) "
+            f"MATCH (e:Entity {{name_kb_id: '{_esc(ek)}'}})-[:BELONGS_TO_DOC]->(d:DocumentNode) "
             f"RETURN d.id AS doc_id, d.title AS title"
         )
         return rows
 
-    async def get_entities_with_docs(self, entity_names: list[str]) -> list[dict]:
+    async def get_entities_with_docs(self, entity_names: list[str], kb_id: str) -> list[dict]:
         """Get entities with their document IDs appended."""
         if not entity_names:
             return []
-        escaped = [f"'{n.replace(chr(39), chr(92)+chr(39))}'" for n in entity_names]
-        names = ", ".join(escaped)
+        keys = [_entity_key(n, kb_id) for n in entity_names]
+        escaped = ", ".join(f"'{_esc(k)}'" for k in keys)
         rows = await self._execute_with_columns(
             f"MATCH (e:Entity)-[:BELONGS_TO_DOC]->(d:DocumentNode) "
-            f"WHERE e.name IN [{names}] "
+            f"WHERE e.name_kb_id IN [{escaped}] "
             f"RETURN e.name AS name, e.type AS type, e.description AS description, "
             f"e.frequency AS frequency, d.id AS doc_id, d.title AS doc_title"
         )
-        # Merge by entity name
         result = {}
         for row in rows:
             name = row["name"]
@@ -306,28 +325,28 @@ class KuzuStore:
 
     # ── Community operations ───────────────────────────────────
 
-    async def write_communities(self, communities: list[dict]) -> None:
+    async def write_communities(self, communities: list[dict], kb_id: str) -> None:
         """Write community nodes and BELONGS_TO + PARENT_OF relations (batch)."""
         queries = []
         for comm in communities:
             cid = comm["id"]
             level = comm.get("level", 0)
-            title = comm.get("title", "").replace("'", "\\'")
-            summary = comm.get("summary", "").replace("'", "\\'").replace('"', '\\"')
+            title = comm.get("title", "")
+            summary = comm.get("summary", "")
             generated = comm.get("generated", False)
             parent_id = comm.get("parent_id")
 
             queries.append(
                 f"MERGE (c:Community {{id: {cid}}}) "
-                f"ON CREATE SET c.level = {level}, c.title = '{title}', "
-                f"c.summary = '{summary}', c.generated = {str(generated).lower()} "
-                f"ON MATCH SET c.title = '{title}', c.summary = '{summary}', c.generated = {str(generated).lower()}"
+                f"ON CREATE SET c.kb_id = '{_esc(kb_id)}', c.level = {level}, c.title = '{_esc(title)}', "
+                f"c.summary = '{_esc(summary)}', c.generated = {str(generated).lower()} "
+                f"ON MATCH SET c.title = '{_esc(title)}', c.summary = '{_esc(summary)}', c.generated = {str(generated).lower()}"
             )
 
             for entity_name in comm.get("entity_names", []):
-                en = entity_name.replace("'", "\\'")
+                ek = _entity_key(entity_name, kb_id)
                 queries.append(
-                    f"MATCH (e:Entity {{name: '{en}'}}), (c:Community {{id: {cid}}}) "
+                    f"MATCH (e:Entity {{name_kb_id: '{_esc(ek)}'}}), (c:Community {{id: {cid}}}) "
                     f"MERGE (e)-[:BELONGS_TO]->(c)"
                 )
 
@@ -340,36 +359,34 @@ class KuzuStore:
 
     # ── Queries ────────────────────────────────────────────────
 
-    async def search_entities(self, keyword: str, limit: int = 20) -> list[dict]:
+    async def search_entities(self, keyword: str, kb_id: str, limit: int = 20) -> list[dict]:
         """Search entities by keyword (case-insensitive name contains)."""
-        kw = keyword.replace("'", "\\'").lower()
+        kw = _esc(keyword).lower()
         query = (
-            f"MATCH (e:Entity) WHERE lower(e.name) CONTAINS '{kw}' "
+            f"MATCH (e:Entity) WHERE e.kb_id = '{_esc(kb_id)}' AND lower(e.name) CONTAINS '{kw}' "
             f"RETURN e.name AS name, e.type AS type, e.description AS description, "
             f"e.frequency AS frequency ORDER BY e.frequency DESC LIMIT {limit}"
         )
         return await self._execute_with_columns(query)
 
-    async def get_neighbors(self, entity_name: str, hops: int = 1) -> dict:
+    async def get_neighbors(self, entity_name: str, kb_id: str, hops: int = 1) -> dict:
         """Get ego-network for an entity: neighbors and relations."""
-        name_esc = entity_name.replace("'", "\\'")
-        # Get the entity itself
+        ek = _entity_key(entity_name, kb_id)
         entity_rows = await self._execute_with_columns(
-            f"MATCH (e:Entity {{name: '{name_esc}'}}) "
+            f"MATCH (e:Entity {{name_kb_id: '{_esc(ek)}'}}) "
             f"RETURN e.name AS name, e.type AS type, e.description AS description, e.frequency AS frequency"
         )
         if not entity_rows:
             return {"entity": None, "neighbors": [], "relations": []}
 
-        # Get related entities with relationship info (both directions)
         out_query = (
-            f"MATCH (e:Entity {{name: '{name_esc}'}})-[r:RELATED_TO]->(n:Entity) "
+            f"MATCH (e:Entity {{name_kb_id: '{_esc(ek)}'}})-[r:RELATED_TO]->(n:Entity) "
             f"RETURN 'out' AS direction, e.name AS source, n.name AS neighbor, n.type AS neighbor_type, "
             f"n.description AS neighbor_desc, r.relation AS relation, r.description AS description "
             f"LIMIT 100"
         )
         in_query = (
-            f"MATCH (n:Entity)-[r:RELATED_TO]->(e:Entity {{name: '{name_esc}'}}) "
+            f"MATCH (n:Entity)-[r:RELATED_TO]->(e:Entity {{name_kb_id: '{_esc(ek)}'}}) "
             f"RETURN 'in' AS direction, n.name AS source, n.name AS neighbor, n.type AS neighbor_type, "
             f"n.description AS neighbor_desc, r.relation AS relation, r.description AS description "
             f"LIMIT 100"
@@ -408,41 +425,41 @@ class KuzuStore:
             "relations": relations,
         }
 
-    async def get_chunks_for_entity(self, entity_name: str) -> list[dict]:
+    async def get_chunks_for_entity(self, entity_name: str, kb_id: str) -> list[dict]:
         """Get all chunks that mention an entity."""
-        name_esc = entity_name.replace("'", "\\'")
+        ek = _entity_key(entity_name, kb_id)
         query = (
-            f"MATCH (c:ChunkNode)-[m:MENTIONS]->(e:Entity {{name: '{name_esc}'}}) "
+            f"MATCH (c:ChunkNode)-[m:MENTIONS]->(e:Entity {{name_kb_id: '{_esc(ek)}'}}) "
             f"RETURN c.id AS chunk_id, c.doc_id AS doc_id, c.text_preview AS text_preview, "
             f"m.count AS mention_count, m.weight AS weight "
             f"ORDER BY m.weight DESC LIMIT 50"
         )
         return await self._execute_with_columns(query)
 
-    async def get_chunks_for_entities(self, entity_names: list[str], limit: int = 50) -> list[dict]:
+    async def get_chunks_for_entities(self, entity_names: list[str], kb_id: str, limit: int = 50) -> list[dict]:
         """Get chunks mentioning any of the given entities."""
         if not entity_names:
             return []
-        escaped = [f"'{n.replace(chr(39), chr(92)+chr(39))}'" for n in entity_names]
-        names = ", ".join(escaped)
+        keys = [_entity_key(n, kb_id) for n in entity_names]
+        escaped = ", ".join(f"'{_esc(k)}'" for k in keys)
         query = (
             f"MATCH (c:ChunkNode)-[m:MENTIONS]->(e:Entity) "
-            f"WHERE e.name IN [{names}] "
+            f"WHERE e.name_kb_id IN [{escaped}] "
             f"RETURN c.id AS chunk_id, c.doc_id AS doc_id, c.text_preview AS text_preview, "
             f"e.name AS entity_name, m.weight AS weight "
             f"ORDER BY m.weight DESC LIMIT {limit}"
         )
         return await self._execute_with_columns(query)
 
-    async def get_entities_for_doc(self, doc_id: str) -> list[dict]:
+    async def get_entities_for_doc(self, doc_id: str, kb_id: str) -> list[dict]:
         """Get all entities referenced by chunks of a document."""
         query = (
-            f"MATCH (c:ChunkNode {{doc_id: '{doc_id}'}})-[:MENTIONS]->(e:Entity) "
+            f"MATCH (c:ChunkNode {{doc_id: '{_esc(doc_id)}'}})-[:MENTIONS]->(e:Entity) "
+            f"WHERE c.kb_id = '{_esc(kb_id)}' "
             f"RETURN e.name AS name, e.type AS type, e.description AS description, "
             f"e.frequency AS frequency ORDER BY e.frequency DESC"
         )
         rows = await self._execute_with_columns(query)
-        # Manual dedup since Kuzu doesn't support DISTINCT with multiple returns
         seen = set()
         deduped = []
         for row in rows:
@@ -455,59 +472,63 @@ class KuzuStore:
     async def get_entities_for_chunk(self, chunk_id: str) -> list[dict]:
         """Get entities mentioned in a specific chunk."""
         query = (
-            f"MATCH (c:ChunkNode {{id: '{chunk_id}'}})-[m:MENTIONS]->(e:Entity) "
+            f"MATCH (c:ChunkNode {{id: '{_esc(chunk_id)}'}})-[m:MENTIONS]->(e:Entity) "
             f"RETURN e.name AS name, e.type AS type, e.description AS description, m.weight AS weight"
         )
         return await self._execute_with_columns(query)
 
     # ── Graph exploration (initial view) ───────────────────────
 
-    async def get_top_entities(self, limit: int = 50) -> list[dict]:
+    async def get_top_entities(self, kb_id: str, limit: int = 50) -> list[dict]:
         """Get top entities by frequency for initial graph view."""
         return await self._execute_with_columns(
-            f"MATCH (e:Entity) RETURN e.name AS name, e.type AS type, "
+            f"MATCH (e:Entity) WHERE e.kb_id = '{_esc(kb_id)}' "
+            f"RETURN e.name AS name, e.type AS type, "
             f"e.description AS description, e.frequency AS frequency "
             f"ORDER BY e.frequency DESC LIMIT {limit}"
         )
 
-    async def get_top_relations(self, entity_names: list[str], limit: int = 100) -> list[dict]:
+    async def get_top_relations(self, entity_names: list[str], kb_id: str, limit: int = 100) -> list[dict]:
         """Get relations among top entities."""
         if not entity_names:
             return []
-        escaped = [f"'{n.replace(chr(39), chr(92)+chr(39))}'" for n in entity_names]
-        names = ", ".join(escaped)
+        keys = [_entity_key(n, kb_id) for n in entity_names]
+        escaped = ", ".join(f"'{_esc(k)}'" for k in keys)
         return await self._execute_with_columns(
             f"MATCH (a:Entity)-[r:RELATED_TO]->(b:Entity) "
-            f"WHERE a.name IN [{names}] AND b.name IN [{names}] "
+            f"WHERE a.name_kb_id IN [{escaped}] AND b.name_kb_id IN [{escaped}] "
             f"RETURN a.name AS source, b.name AS target, r.relation AS relation, "
             f"r.description AS description LIMIT {limit}"
         )
 
     # ── Graph export (for community detection) ─────────────────
 
-    async def export_graph(self) -> tuple[list[dict], list[dict]]:
-        """Export all entities and relations for community detection."""
+    async def export_graph(self, kb_id: str) -> tuple[list[dict], list[dict]]:
+        """Export entities and relations for a specific KB for community detection."""
         entities = await self._execute_with_columns(
-            "MATCH (e:Entity) RETURN e.name AS name, e.type AS type, e.description AS description"
+            f"MATCH (e:Entity) WHERE e.kb_id = '{_esc(kb_id)}' "
+            f"RETURN e.name AS name, e.type AS type, e.description AS description"
         )
         relations = await self._execute_with_columns(
-            "MATCH (a:Entity)-[r:RELATED_TO]->(b:Entity) "
-            "RETURN a.name AS source, b.name AS target, r.relation AS relation, r.description AS description"
+            f"MATCH (a:Entity)-[r:RELATED_TO]->(b:Entity) "
+            f"WHERE a.kb_id = '{_esc(kb_id)}' AND b.kb_id = '{_esc(kb_id)}' "
+            f"RETURN a.name AS source, b.name AS target, r.relation AS relation, r.description AS description"
         )
         return entities, relations
 
-    async def get_all_communities(self) -> list[dict]:
-        """Get all communities."""
+    async def get_all_communities(self, kb_id: str) -> list[dict]:
+        """Get all communities for a KB."""
         return await self._execute_with_columns(
-            "MATCH (c:Community) RETURN c.id AS id, c.level AS level, "
-            "c.title AS title, c.summary AS summary, c.generated AS generated "
-            "ORDER BY c.level, c.id"
+            f"MATCH (c:Community) WHERE c.kb_id = '{_esc(kb_id)}' "
+            f"RETURN c.id AS id, c.level AS level, "
+            f"c.title AS title, c.summary AS summary, c.generated AS generated "
+            f"ORDER BY c.level, c.id"
         )
 
-    async def get_community_detail(self, community_id: int) -> dict | None:
+    async def get_community_detail(self, community_id: int, kb_id: str) -> dict | None:
         """Get community detail with member entities."""
         comm_rows = await self._execute_with_columns(
-            f"MATCH (c:Community {{id: {community_id}}}) "
+            f"MATCH (c:Community {{id: {community_id}}}) WHERE c.kb_id = '{_esc(kb_id)}' "
             f"RETURN c.id AS id, c.level AS level, c.title AS title, c.summary AS summary"
         )
         if not comm_rows:
@@ -515,10 +536,10 @@ class KuzuStore:
 
         entity_rows = await self._execute_with_columns(
             f"MATCH (e:Entity)-[:BELONGS_TO]->(c:Community {{id: {community_id}}}) "
+            f"WHERE e.kb_id = '{_esc(kb_id)}' "
             f"RETURN e.name AS name, e.type AS type, e.description AS description"
         )
 
-        # Get child communities
         child_rows = await self._execute_with_columns(
             f"MATCH (c:Community {{id: {community_id}}})-[:PARENT_OF]->(child:Community) "
             f"RETURN child.id AS id, child.level AS level, child.title AS title"
@@ -531,21 +552,24 @@ class KuzuStore:
 
     # ── Statistics ─────────────────────────────────────────────
 
-    async def get_overview(self) -> dict:
-        """Get high-level graph statistics."""
+    async def get_overview(self, kb_id: str) -> dict:
+        """Get high-level graph statistics for a KB."""
         entity_count = await self._execute_with_columns(
-            "MATCH (e:Entity) RETURN count(e) AS cnt"
+            f"MATCH (e:Entity) WHERE e.kb_id = '{_esc(kb_id)}' RETURN count(e) AS cnt"
         )
         relation_count = await self._execute_with_columns(
-            "MATCH ()-[r:RELATED_TO]->() RETURN count(r) AS cnt"
+            f"MATCH (a:Entity)-[r:RELATED_TO]->(b:Entity) "
+            f"WHERE a.kb_id = '{_esc(kb_id)}' AND b.kb_id = '{_esc(kb_id)}' "
+            f"RETURN count(r) AS cnt"
         )
         community_count = await self._execute_with_columns(
-            "MATCH (c:Community) RETURN count(c) AS cnt"
+            f"MATCH (c:Community) WHERE c.kb_id = '{_esc(kb_id)}' RETURN count(c) AS cnt"
         )
         top_comms = await self._execute_with_columns(
-            "MATCH (e:Entity)-[:BELONGS_TO]->(c:Community) "
-            "RETURN c.id AS id, c.level AS level, c.title AS title, count(e) AS entity_count "
-            "ORDER BY entity_count DESC LIMIT 10"
+            f"MATCH (e:Entity)-[:BELONGS_TO]->(c:Community) "
+            f"WHERE e.kb_id = '{_esc(kb_id)}' AND c.kb_id = '{_esc(kb_id)}' "
+            f"RETURN c.id AS id, c.level AS level, c.title AS title, count(e) AS entity_count "
+            f"ORDER BY entity_count DESC LIMIT 10"
         )
 
         return {
@@ -557,19 +581,21 @@ class KuzuStore:
 
     # ── Cleanup ────────────────────────────────────────────────
 
-    async def delete_doc_entities(self, doc_id: str) -> None:
+    async def delete_doc_entities(self, doc_id: str, kb_id: str) -> None:
         """Delete all graph elements for a document, including orphaned entities."""
-        # 1. Gather entities linked to this document's chunks (covers old docs without DocumentNode)
+        # 1. Gather entity names linked to this document's chunks
         chunk_entity_rows = await self._execute_async(
-            f"MATCH (c:ChunkNode {{doc_id: '{doc_id}'}})-[:MENTIONS]->(e:Entity) "
-            "RETURN e.name"
+            f"MATCH (c:ChunkNode {{doc_id: '{_esc(doc_id)}'}})-[:MENTIONS]->(e:Entity) "
+            f"WHERE c.kb_id = '{_esc(kb_id)}' "
+            f"RETURN e.name"
         )
         chunk_linked = [row[0] for row in (chunk_entity_rows or [])]
 
-        # 2. Gather entities linked via BELONGS_TO_DOC (newer docs)
+        # 2. Gather entity names linked via BELONGS_TO_DOC
         doc_entity_rows = await self._execute_async(
-            f"MATCH (e:Entity)-[:BELONGS_TO_DOC]->(d:DocumentNode {{id: '{doc_id}'}}) "
-            "RETURN e.name"
+            f"MATCH (e:Entity)-[:BELONGS_TO_DOC]->(d:DocumentNode {{id: '{_esc(doc_id)}'}}) "
+            f"WHERE d.kb_id = '{_esc(kb_id)}' "
+            f"RETURN e.name"
         )
         doc_linked = [row[0] for row in (doc_entity_rows or [])]
 
@@ -577,57 +603,53 @@ class KuzuStore:
 
         # 3. Delete ChunkNodes (MENTIONS cascade)
         await self._execute_async(
-            f"MATCH (c:ChunkNode {{doc_id: '{doc_id}'}}) DETACH DELETE c"
+            f"MATCH (c:ChunkNode {{doc_id: '{_esc(doc_id)}'}}) WHERE c.kb_id = '{_esc(kb_id)}' DETACH DELETE c"
         )
         # 4. Delete DocumentNode (BELONGS_TO_DOC cascade)
         await self._execute_async(
-            f"MATCH (d:DocumentNode {{id: '{doc_id}'}}) DETACH DELETE d"
+            f"MATCH (d:DocumentNode {{id: '{_esc(doc_id)}'}}) WHERE d.kb_id = '{_esc(kb_id)}' DETACH DELETE d"
         )
 
-        # 5. Remove orphaned entities (no remaining doc associations)
+        # 5. Remove orphaned entities (no remaining doc associations within this KB)
         for name in all_linked:
-            safe_name = name.replace("'", "\\'")
+            ek = _entity_key(name, kb_id)
             remaining = await self._execute_async(
-                f"MATCH (e:Entity {{name: '{safe_name}'}})-[:BELONGS_TO_DOC]->(d:DocumentNode) "
+                f"MATCH (e:Entity {{name_kb_id: '{_esc(ek)}'}})-[:BELONGS_TO_DOC]->(d:DocumentNode) "
                 "RETURN count(d) AS cnt"
             )
             cnt = remaining[0][0] if remaining else 0
             if cnt == 0:
-                # Also check no remaining MENTIONS
                 mentions = await self._execute_async(
-                    f"MATCH (c:ChunkNode)-[:MENTIONS]->(e:Entity {{name: '{safe_name}'}}) "
+                    f"MATCH (c:ChunkNode)-[:MENTIONS]->(e:Entity {{name_kb_id: '{_esc(ek)}'}}) "
                     "RETURN count(c) AS cnt"
                 )
                 mcnt = mentions[0][0] if mentions else 0
                 if mcnt == 0:
                     await self._execute_async(
-                        f"MATCH (e:Entity {{name: '{safe_name}'}}) DETACH DELETE e"
+                        f"MATCH (e:Entity {{name_kb_id: '{_esc(ek)}'}}) DETACH DELETE e"
                     )
-                    # Also remove from Qdrant entity index
                     try:
                         from app.storage.qdrant_store import qdrant_store as qs
                         qs.delete_entity(name)
                     except Exception:
                         pass
-        logger.info(f"Deleted graph nodes for doc: {doc_id}")
+        logger.info(f"Deleted graph nodes for doc: {doc_id} (kb: {kb_id})")
 
-    async def cleanup_orphaned_entities(self, force: bool = False) -> int:
-        """Delete entities with no BELONGS_TO_DOC or MENTIONS edges.
-        If force=True, also delete orphan ChunkNodes and all remaining data."""
+    async def cleanup_orphaned_entities(self, kb_id: str, force: bool = False) -> int:
+        """Delete entities with no BELONGS_TO_DOC or MENTIONS edges for a KB.
+        If force=True, delete all data for the KB."""
         if force:
-            # Delete all ChunkNodes (MENTIONS cascade)
-            await self._execute_async("MATCH (c:ChunkNode) DETACH DELETE c")
-            # Delete all DocumentNodes (BELONGS_TO_DOC cascade)
-            await self._execute_async("MATCH (d:DocumentNode) DETACH DELETE d")
-            # Delete all Entities (RELATED_TO cascade, BELONGS_TO cascade)
-            await self._execute_async("MATCH (e:Entity) DETACH DELETE e")
-            # Delete all Communities
-            await self._execute_async("MATCH (c:Community) DETACH DELETE c")
-            logger.info("Force-cleaned all graph data")
+            await self._execute_async(f"MATCH (c:ChunkNode) WHERE c.kb_id = '{_esc(kb_id)}' DETACH DELETE c")
+            await self._execute_async(f"MATCH (d:DocumentNode) WHERE d.kb_id = '{_esc(kb_id)}' DETACH DELETE d")
+            await self._execute_async(f"MATCH (e:Entity) WHERE e.kb_id = '{_esc(kb_id)}' DETACH DELETE e")
+            await self._execute_async(f"MATCH (c:Community) WHERE c.kb_id = '{_esc(kb_id)}' DETACH DELETE c")
+            logger.info(f"Force-cleaned all graph data for kb: {kb_id}")
             return -1
 
-        # Check for orphaned ChunkNodes: get all chunk doc_ids and verify each
-        chunk_rows = await self._execute_async("MATCH (c:ChunkNode) RETURN c.doc_id")
+        # Check for orphaned ChunkNodes
+        chunk_rows = await self._execute_async(
+            f"MATCH (c:ChunkNode) WHERE c.kb_id = '{_esc(kb_id)}' RETURN c.doc_id"
+        )
         seen_doc_ids = set()
         for row in (chunk_rows or []):
             did = str(row[0])
@@ -635,54 +657,47 @@ class KuzuStore:
                 continue
             seen_doc_ids.add(did)
             doc_exists = await self._execute_async(
-                f"MATCH (d:DocumentNode {{id: '{did}'}}) RETURN count(d)"
+                f"MATCH (d:DocumentNode {{id: '{_esc(did)}'}}) WHERE d.kb_id = '{_esc(kb_id)}' RETURN count(d)"
             )
             if not doc_exists or doc_exists[0][0] == 0:
                 await self._execute_async(
-                    f"MATCH (c:ChunkNode {{doc_id: '{did}'}}) DETACH DELETE c"
+                    f"MATCH (c:ChunkNode {{doc_id: '{_esc(did)}'}}) WHERE c.kb_id = '{_esc(kb_id)}' DETACH DELETE c"
                 )
 
-        # Get all entity names
-        rows = await self._execute_async("MATCH (e:Entity) RETURN e.name")
-        all_names = [row[0] for row in (rows or [])]
+        # Get all entity names for this KB
+        rows = await self._execute_async(
+            f"MATCH (e:Entity) WHERE e.kb_id = '{_esc(kb_id)}' RETURN e.name, e.name_kb_id"
+        )
+        all_entities = [(row[0], row[1]) for row in (rows or [])]
 
-        # Check each entity for doc and chunk associations
         orphan_names = []
-        for name in all_names:
-            safe_name = name.replace("'", "\\'")
+        for name, name_kb_id in all_entities:
             doc_rows = await self._execute_async(
-                f"MATCH (e:Entity {{name: '{safe_name}'}})-[:BELONGS_TO_DOC]->(d) RETURN count(d)"
+                f"MATCH (e:Entity {{name_kb_id: '{_esc(name_kb_id)}'}})-[:BELONGS_TO_DOC]->(d) RETURN count(d)"
             )
             doc_cnt = doc_rows[0][0] if doc_rows else 0
             mention_rows = await self._execute_async(
-                f"MATCH (c:ChunkNode)-[:MENTIONS]->(e:Entity {{name: '{safe_name}'}}) RETURN count(c)"
+                f"MATCH (c:ChunkNode)-[:MENTIONS]->(e:Entity {{name_kb_id: '{_esc(name_kb_id)}'}}) RETURN count(c)"
             )
             mention_cnt = mention_rows[0][0] if mention_rows else 0
             if doc_cnt == 0 and mention_cnt == 0:
-                orphan_names.append(name)
+                orphan_names.append((name, name_kb_id))
 
-        # Delete orphans
-        for name in orphan_names:
-            safe_name = name.replace("'", "\\'")
+        for name, name_kb_id in orphan_names:
             await self._execute_async(
-                f"MATCH (e:Entity {{name: '{safe_name}'}}) DETACH DELETE e"
+                f"MATCH (e:Entity {{name_kb_id: '{_esc(name_kb_id)}'}}) DETACH DELETE e"
             )
-            # Also remove from Qdrant entity index
             try:
                 from app.storage.qdrant_store import qdrant_store as qs
                 qs.delete_entity(name)
             except Exception:
                 pass
-        logger.info(f"Cleaned up {len(orphan_names)} orphaned entities")
+        logger.info(f"Cleaned up {len(orphan_names)} orphaned entities for kb: {kb_id}")
         return len(orphan_names)
 
     async def delete_all(self) -> None:
         """Drop all data (for testing)."""
-        for table in ["MENTIONS", "RELATED_TO", "BELONGS_TO", "BELONGS_TO_DOC", "PARENT_OF"]:
-            await self._execute_async(f"DROP TABLE IF EXISTS {table}")
-        for table in ["Entity", "ChunkNode", "DocumentNode", "Community"]:
-            await self._execute_async(f"DROP TABLE IF EXISTS {table}")
-        await self.ensure_schema()
+        await self.migrate_schema()
 
 
 kuzu_store = KuzuStore()

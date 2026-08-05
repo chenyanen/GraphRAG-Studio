@@ -16,6 +16,7 @@ class SummaryRecaller:
         query: str,
         top_k: int = 10,
         doc_id: str | None = None,
+        tenant_id: str | None = None,
     ) -> list[RecallResult]:
         """Recall chunks whose summaries match the query."""
         # Encode query
@@ -26,6 +27,7 @@ class SummaryRecaller:
             query_vector=query_vector,
             top_k=top_k,
             doc_id=doc_id,
+            tenant_id=tenant_id,
         )
 
         # Convert to RecallResult

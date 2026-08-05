@@ -18,6 +18,8 @@ class Uploader:
         file_name: str,
         content: bytes,
         parse_method: ParseMethod = ParseMethod.STANDARD,
+        tenant_id: UUID | None = None,
+        kb_id: UUID | None = None,
     ) -> UUID:
         # Validate extension
         ext = Path(file_name).suffix.lower()
@@ -36,7 +38,7 @@ class Uploader:
             file_path=file_path,
             parse_method=parse_method,
         )
-        doc_id = await pg_store.create_document(doc)
+        doc_id = await pg_store.create_document(doc, tenant_id=tenant_id, kb_id=kb_id)
 
         return doc_id
 

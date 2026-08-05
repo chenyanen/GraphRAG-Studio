@@ -8,41 +8,46 @@ wheels/
 
 # Virtual environments
 .venv
-venv/
-env/
 
 # Environment
 .env
-.env.*
-!.env.example
 
 # IDE
 .idea/
 .vscode/
-*.sw[op]
+*.swp
+*.swo
 
-# OS
+# MCP local config
+.mcp.json
+
+# Data directories (user uploads, databases)
+data/kuzu_db*
+data/risk_work/
+data/tiktoken/
+
+# Database files
+*.db
+*.sqlite
+*.sqlite3
+
+# Docker volumes (created at runtime)
+qdrant_data/
+pg_data/
+redis_data/
+mineru_data/
+
+# Architecture diagram (generated)
+architecture.html
+
+# Test data files
+tests/*.pdf
+tests/*.docx
+tests/*.doc
+
+# Scripts (local only)
+scripts/
+
+# OS files
 .DS_Store
 Thumbs.db
-
-# Testing
-.pytest_cache/
-.coverage
-htmlcov/
-*.cover
-
-# Node (frontend)
-node_modules/
-frontend/dist/
-/package-lock.json
-*.tsbuildinfo
-
-# Runtime data
-data/
-
-# Claude
-.claude/
-
-# Generated diagrams
-/architecture.html
-/rag-system-architecture.html
